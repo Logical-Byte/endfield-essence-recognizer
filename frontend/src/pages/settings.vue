@@ -106,41 +106,41 @@
               >
                 <v-radio value="only">
                   <template #label>
-                    <span>仅：只检查</span>
-                    <v-chip
-                      class="mx-1"
-                      :color="highLevelTreasureOnlyCheckAttribute ? 'primary' : 'grey'"
-                      size="small"
-                      :variant="highLevelTreasureOnlyCheckAttribute ? 'flat' : 'outlined'"
-                      @click.stop="
-                        highLevelTreasureOnlyCheckAttribute = !highLevelTreasureOnlyCheckAttribute
-                      "
-                      >基础</v-chip
-                    >
-                    <v-chip
-                      class="mx-1"
-                      :color="highLevelTreasureOnlyCheckSecondary ? 'primary' : 'grey'"
-                      size="small"
-                      :variant="highLevelTreasureOnlyCheckSecondary ? 'flat' : 'outlined'"
-                      @click.stop="
-                        highLevelTreasureOnlyCheckSecondary = !highLevelTreasureOnlyCheckSecondary
-                      "
-                      >附加</v-chip
-                    >
-                    <v-chip
-                      class="mx-1"
-                      :color="highLevelTreasureOnlyCheckSkill ? 'primary' : 'grey'"
-                      size="small"
-                      :variant="highLevelTreasureOnlyCheckSkill ? 'flat' : 'outlined'"
-                      @click.stop="
-                        highLevelTreasureOnlyCheckSkill = !highLevelTreasureOnlyCheckSkill
-                      "
-                      >技能</v-chip
-                    >
-                    <span>项</span>
-                    <span class="d-block text-caption text-medium-emphasis">
-                      勾选的类型必须存在且达标
-                    </span>
+                    <div>
+                      <span>仅：只检查</span>
+                      <v-chip
+                        class="mx-1"
+                        :color="highLevelTreasureOnlyCheckAttribute ? 'primary' : 'grey'"
+                        size="small"
+                        :variant="highLevelTreasureOnlyCheckAttribute ? 'flat' : 'outlined'"
+                        @click.stop="
+                          highLevelTreasureOnlyCheckAttribute = !highLevelTreasureOnlyCheckAttribute
+                        "
+                        >基础</v-chip
+                      >
+                      <v-chip
+                        class="mx-1"
+                        :color="highLevelTreasureOnlyCheckSecondary ? 'primary' : 'grey'"
+                        size="small"
+                        :variant="highLevelTreasureOnlyCheckSecondary ? 'flat' : 'outlined'"
+                        @click.stop="
+                          highLevelTreasureOnlyCheckSecondary = !highLevelTreasureOnlyCheckSecondary
+                        "
+                        >附加</v-chip
+                      >
+                      <v-chip
+                        class="mx-1"
+                        :color="highLevelTreasureOnlyCheckSkill ? 'primary' : 'grey'"
+                        size="small"
+                        :variant="highLevelTreasureOnlyCheckSkill ? 'flat' : 'outlined'"
+                        @click.stop="
+                          highLevelTreasureOnlyCheckSkill = !highLevelTreasureOnlyCheckSkill
+                        "
+                        >技能</v-chip
+                      >
+                      <span>项</span>
+                      <div class="text-caption text-medium-emphasis">勾选的类型必须存在且达标</div>
+                    </div>
                   </template>
                 </v-radio>
                 <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
@@ -441,48 +441,50 @@
                       >
                         <v-radio value="only">
                           <template #label>
-                            <span>仅：只检查</span>
-                            <v-chip
-                              class="mx-1"
-                              :color="nonFiveStarHighLevelOnlyCheckAttribute ? 'primary' : 'grey'"
-                              size="small"
-                              :variant="
-                                nonFiveStarHighLevelOnlyCheckAttribute ? 'flat' : 'outlined'
-                              "
-                              @click.stop="
-                                nonFiveStarHighLevelOnlyCheckAttribute =
-                                  !nonFiveStarHighLevelOnlyCheckAttribute
-                              "
-                              >基础</v-chip
-                            >
-                            <v-chip
-                              class="mx-1"
-                              :color="nonFiveStarHighLevelOnlyCheckSecondary ? 'primary' : 'grey'"
-                              size="small"
-                              :variant="
-                                nonFiveStarHighLevelOnlyCheckSecondary ? 'flat' : 'outlined'
-                              "
-                              @click.stop="
-                                nonFiveStarHighLevelOnlyCheckSecondary =
-                                  !nonFiveStarHighLevelOnlyCheckSecondary
-                              "
-                              >附加</v-chip
-                            >
-                            <v-chip
-                              class="mx-1"
-                              :color="nonFiveStarHighLevelOnlyCheckSkill ? 'primary' : 'grey'"
-                              size="small"
-                              :variant="nonFiveStarHighLevelOnlyCheckSkill ? 'flat' : 'outlined'"
-                              @click.stop="
-                                nonFiveStarHighLevelOnlyCheckSkill =
-                                  !nonFiveStarHighLevelOnlyCheckSkill
-                              "
-                              >技能</v-chip
-                            >
-                            <span>项</span>
-                            <span class="d-block text-caption text-medium-emphasis">
-                              勾选的类型必须存在且达标
-                            </span>
+                            <div>
+                              <span>仅：只检查</span>
+                              <v-chip
+                                class="mx-1"
+                                :color="nonFiveStarHighLevelOnlyCheckAttribute ? 'primary' : 'grey'"
+                                size="small"
+                                :variant="
+                                  nonFiveStarHighLevelOnlyCheckAttribute ? 'flat' : 'outlined'
+                                "
+                                @click.stop="
+                                  nonFiveStarHighLevelOnlyCheckAttribute =
+                                    !nonFiveStarHighLevelOnlyCheckAttribute
+                                "
+                                >基础</v-chip
+                              >
+                              <v-chip
+                                class="mx-1"
+                                :color="nonFiveStarHighLevelOnlyCheckSecondary ? 'primary' : 'grey'"
+                                size="small"
+                                :variant="
+                                  nonFiveStarHighLevelOnlyCheckSecondary ? 'flat' : 'outlined'
+                                "
+                                @click.stop="
+                                  nonFiveStarHighLevelOnlyCheckSecondary =
+                                    !nonFiveStarHighLevelOnlyCheckSecondary
+                                "
+                                >附加</v-chip
+                              >
+                              <v-chip
+                                class="mx-1"
+                                :color="nonFiveStarHighLevelOnlyCheckSkill ? 'primary' : 'grey'"
+                                size="small"
+                                :variant="nonFiveStarHighLevelOnlyCheckSkill ? 'flat' : 'outlined'"
+                                @click.stop="
+                                  nonFiveStarHighLevelOnlyCheckSkill =
+                                    !nonFiveStarHighLevelOnlyCheckSkill
+                                "
+                                >技能</v-chip
+                              >
+                              <span>项</span>
+                              <div class="text-caption text-medium-emphasis">
+                                勾选的类型必须存在且达标
+                              </div>
+                            </div>
                           </template>
                         </v-radio>
                         <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
