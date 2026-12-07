@@ -220,57 +220,57 @@
 
           <v-expand-transition>
             <div v-if="highLevelTreasureMatchMode === 'sum'">
-              <v-radio-group
-                v-model="highLevelTreasureSumMode"
-                color="primary"
-                density="compact"
-                hide-details
-                inline
-                label="折算方式"
-              >
-                <v-radio label="按等级相加" value="level" />
-                <v-radio label="概率和值" value="weighted" />
-                <v-radio label="冷却脂消耗" value="grease" />
-              </v-radio-group>
-              <v-text-field
-                v-if="highLevelTreasureSumMode === 'level'"
-                v-model.number="highLevelTreasureSumThreshold"
-                class="mt-2"
-                density="compact"
-                hide-details
-                label="三项等级和 ≥"
-                :max="15"
-                :min="3"
-                style="max-width: 220px"
-                type="number"
-                variant="outlined"
-              />
-              <v-text-field
-                v-if="highLevelTreasureSumMode === 'weighted'"
-                v-model.number="highLevelTreasureSumWeightedThreshold"
-                class="mt-2"
-                density="compact"
-                hide-details
-                label="三项概率和值 ≥"
-                :max="200"
-                :min="1"
-                style="max-width: 220px"
-                type="number"
-                variant="outlined"
-              />
-              <v-text-field
-                v-if="highLevelTreasureSumMode === 'grease'"
-                v-model.number="highLevelTreasureSumGreaseThreshold"
-                class="mt-2"
-                density="compact"
-                hide-details
-                label="三项冷却脂消耗 ≥"
-                :max="2400"
-                :min="1"
-                style="max-width: 220px"
-                type="number"
-                variant="outlined"
-              />
+              <div class="d-flex align-end flex-wrap ga-4">
+                <v-radio-group
+                  v-model="highLevelTreasureSumMode"
+                  class="flex-grow-0"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  inline
+                  label="折算方式"
+                >
+                  <v-radio label="按等级相加" value="level" />
+                  <v-radio label="概率和值" value="weighted" />
+                  <v-radio label="冷却脂消耗" value="grease" />
+                </v-radio-group>
+                <v-text-field
+                  v-if="highLevelTreasureSumMode === 'level'"
+                  v-model.number="highLevelTreasureSumThreshold"
+                  density="compact"
+                  hide-details
+                  label="三项等级和 ≥"
+                  :max="15"
+                  :min="3"
+                  style="max-width: 220px"
+                  type="number"
+                  variant="outlined"
+                />
+                <v-text-field
+                  v-if="highLevelTreasureSumMode === 'weighted'"
+                  v-model.number="highLevelTreasureSumWeightedThreshold"
+                  density="compact"
+                  hide-details
+                  label="三项概率和值 ≥"
+                  :max="200"
+                  :min="1"
+                  style="max-width: 220px"
+                  type="number"
+                  variant="outlined"
+                />
+                <v-text-field
+                  v-if="highLevelTreasureSumMode === 'grease'"
+                  v-model.number="highLevelTreasureSumGreaseThreshold"
+                  density="compact"
+                  hide-details
+                  label="三项冷却脂消耗 ≥"
+                  :max="2400"
+                  :min="1"
+                  style="max-width: 220px"
+                  type="number"
+                  variant="outlined"
+                />
+              </div>
               <v-alert
                 border="start"
                 class="mb-4 mt-2"
@@ -620,57 +620,57 @@
 
                   <v-expand-transition>
                     <div v-if="nonFiveStarHighLevelMatchMode === 'sum'">
-                      <v-radio-group
-                        v-model="nonFiveStarHighLevelSumMode"
-                        color="primary"
-                        density="compact"
-                        hide-details
-                        inline
-                        label="折算方式"
-                      >
-                        <v-radio label="按等级相加" value="level" />
-                        <v-radio label="概率和值" value="weighted" />
-                        <v-radio label="冷却脂消耗" value="grease" />
-                      </v-radio-group>
-                      <v-text-field
-                        v-if="nonFiveStarHighLevelSumMode === 'level'"
-                        v-model.number="nonFiveStarHighLevelSumThreshold"
-                        class="mt-2"
-                        density="compact"
-                        hide-details
-                        label="三项等级和 ≥"
-                        :max="15"
-                        :min="3"
-                        style="max-width: 220px"
-                        type="number"
-                        variant="outlined"
-                      />
-                      <v-text-field
-                        v-if="nonFiveStarHighLevelSumMode === 'weighted'"
-                        v-model.number="nonFiveStarHighLevelSumWeightedThreshold"
-                        class="mt-2"
-                        density="compact"
-                        hide-details
-                        label="三项概率和值 ≥"
-                        :max="200"
-                        :min="1"
-                        style="max-width: 220px"
-                        type="number"
-                        variant="outlined"
-                      />
-                      <v-text-field
-                        v-if="nonFiveStarHighLevelSumMode === 'grease'"
-                        v-model.number="nonFiveStarHighLevelSumGreaseThreshold"
-                        class="mt-2"
-                        density="compact"
-                        hide-details
-                        label="三项冷却脂消耗 ≥"
-                        :max="2400"
-                        :min="1"
-                        style="max-width: 220px"
-                        type="number"
-                        variant="outlined"
-                      />
+                      <div class="d-flex align-end flex-wrap ga-4">
+                        <v-radio-group
+                          v-model="nonFiveStarHighLevelSumMode"
+                          class="flex-grow-0"
+                          color="primary"
+                          density="compact"
+                          hide-details
+                          inline
+                          label="折算方式"
+                        >
+                          <v-radio label="按等级相加" value="level" />
+                          <v-radio label="概率和值" value="weighted" />
+                          <v-radio label="冷却脂消耗" value="grease" />
+                        </v-radio-group>
+                        <v-text-field
+                          v-if="nonFiveStarHighLevelSumMode === 'level'"
+                          v-model.number="nonFiveStarHighLevelSumThreshold"
+                          density="compact"
+                          hide-details
+                          label="三项等级和 ≥"
+                          :max="15"
+                          :min="3"
+                          style="max-width: 220px"
+                          type="number"
+                          variant="outlined"
+                        />
+                        <v-text-field
+                          v-if="nonFiveStarHighLevelSumMode === 'weighted'"
+                          v-model.number="nonFiveStarHighLevelSumWeightedThreshold"
+                          density="compact"
+                          hide-details
+                          label="三项概率和值 ≥"
+                          :max="200"
+                          :min="1"
+                          style="max-width: 220px"
+                          type="number"
+                          variant="outlined"
+                        />
+                        <v-text-field
+                          v-if="nonFiveStarHighLevelSumMode === 'grease'"
+                          v-model.number="nonFiveStarHighLevelSumGreaseThreshold"
+                          density="compact"
+                          hide-details
+                          label="三项冷却脂消耗 ≥"
+                          :max="2400"
+                          :min="1"
+                          style="max-width: 220px"
+                          type="number"
+                          variant="outlined"
+                        />
+                      </div>
                       <v-alert
                         border="start"
                         class="mb-4 mt-2"
