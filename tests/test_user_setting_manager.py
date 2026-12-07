@@ -337,6 +337,7 @@ def test_user_setting_schema_stability():
         "high_level_treasure_only_check_attribute",
         "high_level_treasure_only_check_secondary",
         "high_level_treasure_only_check_skill",
+        "high_level_treasure_only_require_all_entries",
         "non_five_star_separate_high_level_settings",
         "non_five_star_high_level_attribute_threshold",
         "non_five_star_high_level_secondary_threshold",
@@ -346,6 +347,7 @@ def test_user_setting_schema_stability():
         "non_five_star_high_level_only_check_attribute",
         "non_five_star_high_level_only_check_secondary",
         "non_five_star_high_level_only_check_skill",
+        "non_five_star_high_level_only_require_all_entries",
         "same_type_treasure_limit_enabled",
         "same_type_treasure_limit",
         "same_type_group_mode",
@@ -584,6 +586,29 @@ def test_migration_sets_all_required_fields():
     assert migrated.window_height == 900
     assert migrated.window_last_width == 1600
     assert migrated.window_last_height == 900
+
+    # v11→v12 补充的字段（「仅」模式下同类型多词条的严格判定，默认关闭）
+    assert migrated.high_level_treasure_only_require_all_entries is False
+    assert migrated.non_five_star_high_level_only_require_all_entries is False
+
+
+def test_migrate_v11_to_v12_strict_only_flags_default_off():
+    """v11 → v12：两个「仅」严格判定开关默认关闭，既有设置不受影响。"""
+    migrated = UserSetting.migrate_from_old_version(
+        {
+            "version": 11,
+            "high_level_treasure_match_mode": "only",
+            "non_five_star_high_level_match_mode": "only",
+            "high_level_treasure_only_check_skill": False,
+        }
+    )
+
+    assert migrated.version == UserSetting._VERSION
+    assert migrated.high_level_treasure_only_require_all_entries is False
+    assert migrated.non_five_star_high_level_only_require_all_entries is False
+    # 既有设置原样保留
+    assert migrated.high_level_treasure_match_mode == "only"
+    assert migrated.high_level_treasure_only_check_skill is False
 
 
 @pytest.mark.parametrize("from_version", range(2, UserSetting._VERSION))

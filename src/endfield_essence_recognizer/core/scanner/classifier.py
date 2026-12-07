@@ -159,6 +159,7 @@ def _evaluate_high_level_treasure(
     stat_types = data.stat_types
     levels = data.levels
     mode = setting.high_level_treasure_match_mode
+    only_require_all = setting.high_level_treasure_only_require_all_entries
 
     if mode == TreasureMatchMode.SUM:
         present_indexes = [
@@ -195,11 +196,10 @@ def _evaluate_high_level_treasure(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：只检查勾选的类型，每种类型只要至少有一个词条达标即可。
-        # 整行缺失的类型不参与判定（缺失就无从判定，按"没有这一项检查"处理），
-        # 重复识别出的同类型词条各自按自己的等级判定；勾选的类型一个都没识别到
-        # 时判定集合为空，此时不成立。
-        type_has_match: dict[str, bool] = {}
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定；整行缺失的类型
+        # 同样不参与（缺失就无从判定）。未使用预刻券时游戏本身就可能出现两个及
+        # 以上的同类型词条，此时按 only_require_all 决定是任一达标还是全部达标。
+        per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
             zip(original_slot_matches, stat_types, strict=True)
@@ -209,14 +209,14 @@ def _evaluate_high_level_treasure(
             slot = _TYPE_TO_SLOT.get(st, "")
             if not only_flags_by_type.get(slot, False):
                 continue
-            if slot not in type_has_match:
-                type_has_match[slot] = False
-                type_matched_indexes[slot] = []
+            per_type_entries.setdefault(slot, []).append(m)
             if m:
-                type_has_match[slot] = True
-                type_matched_indexes[slot].append(i)
+                type_matched_indexes.setdefault(slot, []).append(i)
 
-        eval_matches = list(type_has_match.values())
+        eval_matches = [
+            all(entries) if only_require_all else any(entries)
+            for entries in per_type_entries.values()
+        ]
         matched_indexes = [
             idx
             for indexes in type_matched_indexes.values()
@@ -264,6 +264,7 @@ def _evaluate_non_five_star_high_level(
         }
         mode = setting.non_five_star_high_level_match_mode
         sum_threshold = setting.non_five_star_high_level_sum_threshold
+        only_require_all = setting.non_five_star_high_level_only_require_all_entries
         only_flags_by_type: dict[str, bool] = {
             "attribute": setting.non_five_star_high_level_only_check_attribute,
             "secondary": setting.non_five_star_high_level_only_check_secondary,
@@ -280,6 +281,7 @@ def _evaluate_non_five_star_high_level(
         }
         mode = setting.high_level_treasure_match_mode
         sum_threshold = setting.high_level_treasure_sum_threshold
+        only_require_all = setting.high_level_treasure_only_require_all_entries
         only_flags_by_type = {
             "attribute": setting.high_level_treasure_only_check_attribute,
             "secondary": setting.high_level_treasure_only_check_secondary,
@@ -313,11 +315,10 @@ def _evaluate_non_five_star_high_level(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：只检查勾选的类型，每种类型只要至少有一个词条达标即可。
-        # 整行缺失的类型不参与判定（缺失就无从判定，按"没有这一项检查"处理），
-        # 重复识别出的同类型词条各自按自己的等级判定；勾选的类型一个都没识别到
-        # 时判定集合为空，此时不成立。
-        type_has_match: dict[str, bool] = {}
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定；整行缺失的类型
+        # 同样不参与（缺失就无从判定）。未使用预刻券时游戏本身就可能出现两个及
+        # 以上的同类型词条，此时按 only_require_all 决定是任一达标还是全部达标。
+        per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
             zip(original_slot_matches, stat_types, strict=True)
@@ -327,14 +328,14 @@ def _evaluate_non_five_star_high_level(
             slot = _TYPE_TO_SLOT.get(st, "")
             if not only_flags_by_type.get(slot, False):
                 continue
-            if slot not in type_has_match:
-                type_has_match[slot] = False
-                type_matched_indexes[slot] = []
+            per_type_entries.setdefault(slot, []).append(m)
             if m:
-                type_has_match[slot] = True
-                type_matched_indexes[slot].append(i)
+                type_matched_indexes.setdefault(slot, []).append(i)
 
-        eval_matches = list(type_has_match.values())
+        eval_matches = [
+            all(entries) if only_require_all else any(entries)
+            for entries in per_type_entries.values()
+        ]
         matched_indexes = [
             idx
             for indexes in type_matched_indexes.values()

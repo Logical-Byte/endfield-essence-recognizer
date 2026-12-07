@@ -246,6 +246,40 @@ def test_recognize_essence_screenshot_calls(mock_scanner_context, mock_profile):
     assert image_source.screenshot.call_count == 1
 
 
+def test_duplicate_stat_types_note():
+    """识别日志里的同类型词条标注：只在同类型出现多次时追加。"""
+    from endfield_essence_recognizer.core.scanner.engine import (
+        _duplicate_stat_types_note,
+    )
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY]
+        )
+        == "，同类型词条：<yellow>附加×2</>"
+    )
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.SECONDARY, StatType.SECONDARY, StatType.SECONDARY]
+        )
+        == "，同类型词条：<yellow>附加×3</>"
+    )
+    # 类型齐备（含未识别行）时不追加任何内容
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
+        )
+        == ""
+    )
+    assert _duplicate_stat_types_note([StatType.ATTRIBUTE, None, None]) == ""
+    # 未识别行不参与计数
+    assert (
+        _duplicate_stat_types_note([StatType.SKILL, StatType.SKILL, None])
+        == "，同类型词条：<yellow>技能×2</>"
+    )
+
+
 def test_recognize_once_screenshot_calls(mock_scanner_context, mock_profile):
     from endfield_essence_recognizer.core.scanner.engine import recognize_once
 

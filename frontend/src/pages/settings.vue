@@ -210,6 +210,23 @@
             </v-col>
           </v-row>
 
+          <v-expand-transition>
+            <div v-if="highLevelTreasureMatchMode === 'only'">
+              <v-switch
+                v-model="highLevelTreasureOnlyRequireAllEntries"
+                color="primary"
+                density="comfortable"
+                :disabled="!highLevelTreasureEnabled"
+                hide-details
+                label="「仅」模式下，同类型出现多个词条时要求全部达标"
+              />
+              <v-alert border="start" class="mb-4" density="compact" type="info" variant="tonal">
+                未使用预刻券时，基质可能出现两个及以上的同类型词条。关闭此项：同一类型只要有一个词条达到阈值即通过（默认）；开启此项：同类型的每个词条都必须达到阈值。<br />
+                例：基础+6、附加+2、附加+5，在「仅」模式勾选「附加」、阈值设为 3 时——关闭此项=宝藏基质（第三个词条的附加+5 达标）；开启此项=养成材料（第二个词条的附加+2 未达标）。
+              </v-alert>
+            </div>
+          </v-expand-transition>
+
           <v-divider class="my-4" />
 
           <!-- 1-B: 额外属性匹配 -->
@@ -524,6 +541,27 @@
                       </v-slider>
                     </v-col>
                   </v-row>
+
+                  <v-expand-transition>
+                    <div v-if="nonFiveStarHighLevelMatchMode === 'only'">
+                      <v-switch
+                        v-model="nonFiveStarHighLevelOnlyRequireAllEntries"
+                        color="primary"
+                        density="comfortable"
+                        hide-details
+                        label="「仅」模式下，同类型出现多个词条时要求全部达标"
+                      />
+                      <v-alert
+                        border="start"
+                        class="mb-4"
+                        density="compact"
+                        type="info"
+                        variant="tonal"
+                      >
+                        未使用预刻券时，基质可能出现两个及以上的同类型词条。关闭此项：同一类型只要有一个词条达到阈值即通过；开启此项：同类型的每个词条都必须达到阈值。
+                      </v-alert>
+                    </div>
+                  </v-expand-transition>
                 </div>
               </v-expand-transition>
             </div>
@@ -1119,6 +1157,7 @@ const highLevelTreasureSumThreshold = ref(6)
 const highLevelTreasureOnlyCheckAttribute = ref(true)
 const highLevelTreasureOnlyCheckSecondary = ref(true)
 const highLevelTreasureOnlyCheckSkill = ref(true)
+const highLevelTreasureOnlyRequireAllEntries = ref(false)
 const nonFiveStarSeparateHighLevelSettings = ref(false)
 const nonFiveStarHighLevelAttributeThreshold = ref(3)
 const nonFiveStarHighLevelSecondaryThreshold = ref(3)
@@ -1128,6 +1167,7 @@ const nonFiveStarHighLevelSumThreshold = ref(6)
 const nonFiveStarHighLevelOnlyCheckAttribute = ref(true)
 const nonFiveStarHighLevelOnlyCheckSecondary = ref(true)
 const nonFiveStarHighLevelOnlyCheckSkill = ref(true)
+const nonFiveStarHighLevelOnlyRequireAllEntries = ref(false)
 const sameTypeTreasureLimitEnabled = ref(false)
 const sameTypeTreasureLimit = ref(1)
 const sameTypeGroupMode = ref<'by_stat' | 'by_weapon'>('by_stat')
@@ -1358,7 +1398,7 @@ function clampWindowDimension(
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
-    version: 11,
+    version: 12,
     trash_weapon_ids: notSelectedWeaponIds.value,
     treasure_essence_stats: treasureEssenceStats.value,
     treasure_essence_match_mode: 'all' as const,
@@ -1386,6 +1426,7 @@ const config = computed(() => {
     high_level_treasure_only_check_attribute: highLevelTreasureOnlyCheckAttribute.value,
     high_level_treasure_only_check_secondary: highLevelTreasureOnlyCheckSecondary.value,
     high_level_treasure_only_check_skill: highLevelTreasureOnlyCheckSkill.value,
+    high_level_treasure_only_require_all_entries: highLevelTreasureOnlyRequireAllEntries.value,
     non_five_star_separate_high_level_settings: nonFiveStarSeparateHighLevelSettings.value,
     non_five_star_high_level_attribute_threshold: nonFiveStarHighLevelAttributeThreshold.value,
     non_five_star_high_level_secondary_threshold: nonFiveStarHighLevelSecondaryThreshold.value,
@@ -1398,6 +1439,8 @@ const config = computed(() => {
     non_five_star_high_level_only_check_attribute: nonFiveStarHighLevelOnlyCheckAttribute.value,
     non_five_star_high_level_only_check_secondary: nonFiveStarHighLevelOnlyCheckSecondary.value,
     non_five_star_high_level_only_check_skill: nonFiveStarHighLevelOnlyCheckSkill.value,
+    non_five_star_high_level_only_require_all_entries:
+      nonFiveStarHighLevelOnlyRequireAllEntries.value,
     same_type_treasure_limit_enabled: sameTypeTreasureLimitEnabled.value,
     same_type_treasure_limit: Math.max(1, Number(sameTypeTreasureLimit.value) || 1),
     same_type_group_mode: sameTypeGroupMode.value,
@@ -1446,6 +1489,7 @@ async function getConfig() {
     high_level_treasure_only_check_attribute,
     high_level_treasure_only_check_secondary,
     high_level_treasure_only_check_skill,
+    high_level_treasure_only_require_all_entries,
     non_five_star_separate_high_level_settings,
     non_five_star_high_level_attribute_threshold,
     non_five_star_high_level_secondary_threshold,
@@ -1455,6 +1499,7 @@ async function getConfig() {
     non_five_star_high_level_only_check_attribute,
     non_five_star_high_level_only_check_secondary,
     non_five_star_high_level_only_check_skill,
+    non_five_star_high_level_only_require_all_entries,
     same_type_treasure_limit_enabled,
     same_type_treasure_limit,
     same_type_group_mode,
@@ -1497,6 +1542,8 @@ async function getConfig() {
   highLevelTreasureOnlyCheckAttribute.value = high_level_treasure_only_check_attribute !== false
   highLevelTreasureOnlyCheckSecondary.value = high_level_treasure_only_check_secondary !== false
   highLevelTreasureOnlyCheckSkill.value = high_level_treasure_only_check_skill !== false
+  highLevelTreasureOnlyRequireAllEntries.value =
+    high_level_treasure_only_require_all_entries === true
   nonFiveStarSeparateHighLevelSettings.value = non_five_star_separate_high_level_settings || false
   nonFiveStarHighLevelAttributeThreshold.value = non_five_star_high_level_attribute_threshold || 3
   nonFiveStarHighLevelSecondaryThreshold.value = non_five_star_high_level_secondary_threshold || 3
@@ -1508,6 +1555,8 @@ async function getConfig() {
   nonFiveStarHighLevelOnlyCheckSecondary.value =
     non_five_star_high_level_only_check_secondary !== false
   nonFiveStarHighLevelOnlyCheckSkill.value = non_five_star_high_level_only_check_skill !== false
+  nonFiveStarHighLevelOnlyRequireAllEntries.value =
+    non_five_star_high_level_only_require_all_entries === true
   sameTypeTreasureLimitEnabled.value = same_type_treasure_limit_enabled || false
   sameTypeTreasureLimit.value = same_type_treasure_limit || 1
   sameTypeGroupMode.value = same_type_group_mode || 'by_stat'

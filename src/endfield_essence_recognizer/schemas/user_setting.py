@@ -175,7 +175,7 @@ class EssenceStats(BaseModel):
 
 
 class UserSetting(BaseModel):
-    _VERSION: ClassVar[int] = 11
+    _VERSION: ClassVar[int] = 12
 
     version: int = _VERSION
 
@@ -207,6 +207,12 @@ class UserSetting(BaseModel):
     """仅模式下是否检查附加属性槽位"""
     high_level_treasure_only_check_skill: bool = True
     """仅模式下是否检查技能属性槽位"""
+    high_level_treasure_only_require_all_entries: bool = False
+    """「仅」模式下同类型出现多个词条时，是否要求全部达标。
+
+    未使用预刻券时，基质本身就可能出现两个及以上的同类型词条。关闭时（默认）
+    该类型只要有一个词条达到阈值即通过；开启时同类型的每个词条都必须达标。
+    """
 
     # 非无瑕基质专用的高等级判定设置
     non_five_star_separate_high_level_settings: bool = False
@@ -227,6 +233,8 @@ class UserSetting(BaseModel):
     """非无瑕基质仅模式下是否检查附加属性槽位"""
     non_five_star_high_level_only_check_skill: bool = True
     """非无瑕基质仅模式下是否检查技能属性槽位"""
+    non_five_star_high_level_only_require_all_entries: bool = False
+    """非无瑕基质「仅」模式下同类型出现多个词条时，是否要求全部达标。"""
 
     same_type_treasure_limit_enabled: bool = True
     """是否启用同类型宝藏基质数量上限。"""
@@ -470,6 +478,12 @@ class UserSetting(BaseModel):
         data.setdefault("window_last_width", 1600)
         data.setdefault("window_last_height", 900)
 
+    @staticmethod
+    def _migrate_v11_to_v12(data: dict) -> None:
+        """v11 → v12: 添加「仅」模式下同类型多词条的严格判定开关，默认关闭。"""
+        data.setdefault("high_level_treasure_only_require_all_entries", False)
+        data.setdefault("non_five_star_high_level_only_require_all_entries", False)
+
     # 迁移函数映射表：版本号 -> 迁移函数
     # 使用 __func__ 提取底层函数，避免存储 staticmethod 对象（兼容性更好）
     _MIGRATIONS: ClassVar[dict[int, Any]] = {
@@ -482,6 +496,7 @@ class UserSetting(BaseModel):
         8: _migrate_v8_to_v9.__func__,
         9: _migrate_v9_to_v10.__func__,
         10: _migrate_v10_to_v11.__func__,
+        11: _migrate_v11_to_v12.__func__,
     }
 
     @classmethod

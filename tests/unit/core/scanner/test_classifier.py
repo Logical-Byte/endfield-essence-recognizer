@@ -209,13 +209,16 @@ def _enable_only_mode(
     check_attribute: bool = True,
     check_secondary: bool = True,
     check_skill: bool = True,
+    threshold: int = 1,
+    require_all_entries: bool = False,
 ) -> UserSetting:
-    """启用「仅」模式、勾选指定类型，并把三项阈值都设为最低的 +1。"""
+    """启用「仅」模式、勾选指定类型，并设置阈值与严格口径开关。"""
     setting.high_level_treasure_enabled = True
     setting.high_level_treasure_match_mode = TreasureMatchMode.ONLY
-    setting.high_level_treasure_attribute_threshold = 1
-    setting.high_level_treasure_secondary_threshold = 1
-    setting.high_level_treasure_skill_threshold = 1
+    setting.high_level_treasure_attribute_threshold = threshold
+    setting.high_level_treasure_secondary_threshold = threshold
+    setting.high_level_treasure_skill_threshold = min(threshold, 3)
+    setting.high_level_treasure_only_require_all_entries = require_all_entries
     setting.high_level_treasure_only_check_attribute = check_attribute
     setting.high_level_treasure_only_check_secondary = check_secondary
     setting.high_level_treasure_only_check_skill = check_skill
@@ -387,3 +390,144 @@ def test_non_five_star_only_mode_missing_type_is_ignored(
 
     assert result.quality == EssenceQuality.TREASURE
     assert result.is_high_level is True
+
+
+def test_only_mode_lenient_allows_single_entry_above_threshold(
+    mock_static_game_data, default_settings
+):
+    """「仅」默认（严格开关关闭）：同类型只要一个词条达标即通过。
+
+    未使用预刻券时会出现 A/B/B 这类同类型多词条：附加+2 未达阈值 3、
+    附加+4 达标，宽松口径下附加类型记为通过。
+    """
+    setting = _enable_only_mode(default_settings, threshold=3)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 2, 4],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_only_mode_strict_requires_every_entry_of_same_type(
+    mock_static_game_data, default_settings
+):
+    """严格开关开启：同类型的每个词条都要达标，附加+2 未达标 → 养成材料。"""
+    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 2, 4],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_only_mode_strict_passes_when_every_entry_meets_threshold(
+    mock_static_game_data, default_settings
+):
+    """严格开关开启且同类型词条都达标 → 宝藏。"""
+    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 3, 4],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_only_mode_strict_still_ignores_missing_types(
+    mock_static_game_data, default_settings
+):
+    """严格开关只收紧"识别到的同类型词条"，整行缺失的类型仍不参与判定。"""
+    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [3, 4, None],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_require_all_entries_flag_does_not_affect_any_mode(
+    mock_static_game_data, default_settings
+):
+    """严格开关只作用于「仅」模式，「或」模式不受影响。"""
+    setting = default_settings
+    setting.high_level_treasure_enabled = True
+    setting.high_level_treasure_match_mode = TreasureMatchMode.ANY
+    setting.high_level_treasure_attribute_threshold = 3
+    setting.high_level_treasure_secondary_threshold = 3
+    setting.high_level_treasure_skill_threshold = 3
+    setting.high_level_treasure_only_require_all_entries = True
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 2, 4],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_non_five_star_only_mode_strict_requires_every_entry(
+    mock_static_game_data, default_settings
+):
+    """非无瑕基质独立设置下的严格开关同样生效。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.ONLY
+    setting.non_five_star_high_level_attribute_threshold = 3
+    setting.non_five_star_high_level_secondary_threshold = 3
+    setting.non_five_star_high_level_skill_threshold = 3
+    setting.non_five_star_high_level_only_require_all_entries = True
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 2, 4],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_non_five_star_only_mode_inherits_strict_flag_without_separate_settings(
+    mock_static_game_data, default_settings
+):
+    """未开启区分设置时，非无瑕基质沿用无瑕的严格开关。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = False
+    _enable_only_mode(setting, threshold=3, require_all_entries=True)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [3, 2, 4],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
