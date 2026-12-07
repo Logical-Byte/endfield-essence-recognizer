@@ -137,7 +137,10 @@
                       "
                       >技能</v-chip
                     >
-                    <span>项（勾选的类型必须存在且达标）</span>
+                    <span>项</span>
+                    <span class="d-block text-caption text-medium-emphasis">
+                      勾选的类型必须存在且达标
+                    </span>
                   </template>
                 </v-radio>
                 <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
@@ -476,7 +479,10 @@
                               "
                               >技能</v-chip
                             >
-                            <span>项（勾选的类型必须存在且达标）</span>
+                            <span>项</span>
+                            <span class="d-block text-caption text-medium-emphasis">
+                              勾选的类型必须存在且达标
+                            </span>
                           </template>
                         </v-radio>
                         <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
