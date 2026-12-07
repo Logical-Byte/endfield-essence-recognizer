@@ -140,7 +140,7 @@
                     <span>项</span>
                   </template>
                 </v-radio>
-                <v-radio label="和：三项全部 ≥ 设定值" value="all" />
+                <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
                 <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                 <v-radio value="sum">
                   <template #label>
@@ -458,7 +458,7 @@
                             <span>项</span>
                           </template>
                         </v-radio>
-                        <v-radio label="和：三项全部 ≥ 设定值" value="all" />
+                        <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
                         <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                         <v-radio value="sum">
                           <template #label>

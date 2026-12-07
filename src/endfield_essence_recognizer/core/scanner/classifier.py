@@ -55,6 +55,18 @@ _TYPE_TO_SLOT: dict[StatType, str] = {
 }
 
 
+def _has_all_stat_types(stat_types: list[StatType | None]) -> bool:
+    """判断三个语义类型（基础 / 附加 / 技能）是否齐备。
+
+    无瑕基质固定有这三个词条，所以"缺词条"只会表现为某个类型空缺、另一个
+    类型被重复识别（词条识别串位）。「和」判定要求三项全部达标，必须同时
+    校验类型齐备 —— 只看"每个位置 >= 自身类型的阈值"时，重复类型会顶替
+    缺失类型的位置，把缺词条的基质误判为宝藏。
+    """
+    present_types = {stat_type for stat_type in stat_types if stat_type is not None}
+    return present_types >= set(_TYPE_TO_SLOT)
+
+
 def _get_threshold_for_type(
     stat_type: StatType | None,
     thresholds_by_type: dict[str, int],
@@ -183,7 +195,10 @@ def _evaluate_high_level_treasure(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：按类型分组，每种勾选的类型只要至少有一个词条达标即可
+        # ONLY 模式：只检查勾选的类型，每种类型只要至少有一个词条达标即可。
+        # 整行缺失的类型不参与判定（缺失就无从判定，按"没有这一项检查"处理），
+        # 重复识别出的同类型词条各自按自己的等级判定；勾选的类型一个都没识别到
+        # 时判定集合为空，此时不成立。
         type_has_match: dict[str, bool] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
@@ -216,6 +231,11 @@ def _evaluate_high_level_treasure(
             matched_indexes = (
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
+
+    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
+    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""
@@ -293,7 +313,10 @@ def _evaluate_non_five_star_high_level(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：按类型分组，每种勾选的类型只要至少有一个词条达标即可
+        # ONLY 模式：只检查勾选的类型，每种类型只要至少有一个词条达标即可。
+        # 整行缺失的类型不参与判定（缺失就无从判定，按"没有这一项检查"处理），
+        # 重复识别出的同类型词条各自按自己的等级判定；勾选的类型一个都没识别到
+        # 时判定集合为空，此时不成立。
         type_has_match: dict[str, bool] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
@@ -326,6 +349,11 @@ def _evaluate_non_five_star_high_level(
             matched_indexes = (
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
+
+    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
+    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""

@@ -18,6 +18,7 @@ from endfield_essence_recognizer.game_data.models.v2 import EssenceStatV2, StatT
 from endfield_essence_recognizer.schemas.user_setting import (
     EssenceStats,
     NonFiveStarBehavior,
+    TreasureMatchMode,
     UserSetting,
 )
 
@@ -175,3 +176,214 @@ def test_classify_high_level_treasure(mock_static_game_data, default_settings):
     assert result.quality == EssenceQuality.TREASURE
     assert result.is_high_level is True
     assert "高等级" in result.high_level_info
+
+
+def _make_essence(
+    stats: list[str | None],
+    stat_types: list[StatType | None],
+    levels: list[int | None],
+    rarity: RarityLabel = RarityLabel.FIVE,
+) -> EssenceData:
+    return EssenceData(
+        stats=stats,
+        stat_types=stat_types,
+        levels=levels,
+        rarity=rarity,
+        abandon_label=AbandonStatusLabel.NOT_ABANDONED,
+        lock_label=LockStatusLabel.NOT_LOCKED,
+    )
+
+
+def _enable_all_mode(setting: UserSetting) -> UserSetting:
+    """启用「和」模式并把三项阈值都设为最低的 +1。"""
+    setting.high_level_treasure_enabled = True
+    setting.high_level_treasure_match_mode = TreasureMatchMode.ALL
+    setting.high_level_treasure_attribute_threshold = 1
+    setting.high_level_treasure_secondary_threshold = 1
+    setting.high_level_treasure_skill_threshold = 1
+    return setting
+
+
+def _enable_only_mode(
+    setting: UserSetting,
+    check_attribute: bool = True,
+    check_secondary: bool = True,
+    check_skill: bool = True,
+) -> UserSetting:
+    """启用「仅」模式、勾选指定类型，并把三项阈值都设为最低的 +1。"""
+    setting.high_level_treasure_enabled = True
+    setting.high_level_treasure_match_mode = TreasureMatchMode.ONLY
+    setting.high_level_treasure_attribute_threshold = 1
+    setting.high_level_treasure_secondary_threshold = 1
+    setting.high_level_treasure_skill_threshold = 1
+    setting.high_level_treasure_only_check_attribute = check_attribute
+    setting.high_level_treasure_only_check_secondary = check_secondary
+    setting.high_level_treasure_only_check_skill = check_skill
+    return setting
+
+
+def test_all_mode_treasure_when_three_types_present(
+    mock_static_game_data, default_settings
+):
+    """「和」模式：三个类型齐备且全部达标 → TREASURE。"""
+    setting = _enable_all_mode(default_settings)
+    essence = _make_essence(
+        ["A", "B", "C"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL],
+        [1, 1, 1],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_all_mode_requires_three_stat_types(mock_static_game_data, default_settings):
+    """「和」模式：同一类型重复出现（技能词条缺失）不能判为宝藏。
+
+    无瑕基质固定有基础/附加/技能三个词条，缺词条表现为某个类型空缺、另一个
+    类型被重复识别；只校验"每个位置 ≥ 阈值"会把这种基质误判为宝藏。
+    """
+    setting = _enable_all_mode(default_settings)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [1, 1, 1],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_all_mode_requires_types_in_any_order(mock_static_game_data, default_settings):
+    """「和」模式：类型齐备时与词条显示顺序无关，仍判宝藏。"""
+    setting = _enable_all_mode(default_settings)
+    essence = _make_essence(
+        ["C", "A", "B"],
+        [StatType.SKILL, StatType.ATTRIBUTE, StatType.SECONDARY],
+        [1, 1, 1],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_non_five_star_all_mode_requires_three_stat_types(
+    mock_static_game_data, default_settings
+):
+    """非无瑕基质独立设置下的「和」模式同样要求三个类型齐备。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.ALL
+    setting.non_five_star_high_level_attribute_threshold = 1
+    setting.non_five_star_high_level_secondary_threshold = 1
+    setting.non_five_star_high_level_skill_threshold = 1
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [1, 1, 1],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_only_mode_missing_type_is_ignored(mock_static_game_data, default_settings):
+    """「仅」模式三项全勾选：缺失的类型不参与判定，其余两项达标即为宝藏。"""
+    setting = _enable_only_mode(default_settings)
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [1, 1, None],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_only_mode_duplicate_type_evaluated_per_entry(
+    mock_static_game_data, default_settings
+):
+    """「仅」模式：技能类型被重复的附加顶替时，按各词条自身类型的阈值判定。
+
+    两个附加词条的等级都达到附加属性阈值 → 宝藏（缺失的技能类型不参与判定，
+    这与「和」要求三个类型齐备的语义不同）。
+    """
+    setting = _enable_only_mode(default_settings)
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [1, 2, 3],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_only_mode_without_any_checked_type_present_fails(
+    mock_static_game_data, default_settings
+):
+    """「仅」模式只勾选技能时，技能缺失 → 判定集合为空，不成立。"""
+    setting = _enable_only_mode(default_settings, False, False, True)
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [1, 1, None],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+
+
+def test_only_mode_ignores_unchecked_types(mock_static_game_data, default_settings):
+    """「仅」模式只勾选基础时，未勾选的附加/技能缺失不影响判定。"""
+    setting = _enable_only_mode(default_settings, True, False, False)
+    essence = _make_essence(
+        ["A", None, None], [StatType.ATTRIBUTE, None, None], [1, None, None]
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_non_five_star_only_mode_missing_type_is_ignored(
+    mock_static_game_data, default_settings
+):
+    """非无瑕基质独立设置下的「仅」模式：缺失的类型同样不参与判定。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.ONLY
+    setting.non_five_star_high_level_attribute_threshold = 1
+    setting.non_five_star_high_level_secondary_threshold = 1
+    setting.non_five_star_high_level_skill_threshold = 1
+    setting.non_five_star_high_level_only_check_attribute = True
+    setting.non_five_star_high_level_only_check_secondary = True
+    setting.non_five_star_high_level_only_check_skill = True
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [1, 2, 3],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
