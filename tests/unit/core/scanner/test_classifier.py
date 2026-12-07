@@ -18,6 +18,7 @@ from endfield_essence_recognizer.game_data.models.v2 import EssenceStatV2, StatT
 from endfield_essence_recognizer.schemas.user_setting import (
     EssenceStats,
     NonFiveStarBehavior,
+    SumMode,
     TreasureMatchMode,
     UserSetting,
 )
@@ -598,3 +599,181 @@ def test_non_five_star_only_mode_inherits_strict_flag_without_separate_settings(
 
     assert result.quality == EssenceQuality.TRASH
     assert result.is_high_level is False
+
+
+def _enable_sum_mode(setting: UserSetting, sum_mode: SumMode) -> UserSetting:
+    """启用「三项相加」并指定折算方式（阈值沿用默认值）。"""
+    setting.high_level_treasure_enabled = True
+    setting.high_level_treasure_match_mode = TreasureMatchMode.SUM
+    setting.high_level_treasure_sum_mode = sum_mode
+    return setting
+
+
+_FULL_TYPES = [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
+
+
+def test_sum_mode_level_adds_raw_levels(mock_static_game_data, default_settings):
+    """默认按等级相加：+2/+2/+2 = 6 达到默认阈值，+2/+2/+1 = 5 不达标。"""
+    setting = _enable_sum_mode(default_settings, SumMode.LEVEL)
+
+    passed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 2]),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 1]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert passed.is_high_level is True
+    assert failed.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_grease_uses_coolant_total(mock_static_game_data, default_settings):
+    """冷却脂消耗：默认阈值 180 ≈ +2/+2/+2（30+30+120）；+2/+2/+1 只有 60。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+
+    passed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 2]),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 1]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert failed.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_weighted_uses_probability_sum(
+    mock_static_game_data, default_settings
+):
+    """概率和值：默认阈值 12 ≈ +2/+2/+2（1.67+1.67+9.17）；+2/+2/+1 只有 3.33。"""
+    setting = _enable_sum_mode(default_settings, SumMode.WEIGHTED)
+
+    passed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 2]),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 1]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert failed.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_grease_counts_skill_slot_differently(
+    mock_static_game_data, default_settings
+):
+    """技能词条上限 +3：+3 = 420 冷却脂，+2 = 120。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    setting.high_level_treasure_sum_grease_threshold = 420
+
+    passed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [1, 1, 3]),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [1, 1, 2]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert failed.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_thresholds_are_independent_per_mode(
+    mock_static_game_data, default_settings
+):
+    """每种折算方式用自己的阈值，切换方式不会误用别的阈值。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    setting.high_level_treasure_sum_threshold = 15
+    setting.high_level_treasure_sum_grease_threshold = 181
+    essence = _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 2])
+
+    failed = classify_essence(essence, setting, mock_static_game_data)
+
+    setting.high_level_treasure_sum_grease_threshold = 180
+    passed = classify_essence(essence, setting, mock_static_game_data)
+
+    assert failed.quality == EssenceQuality.TRASH
+    assert passed.quality == EssenceQuality.TREASURE
+
+
+def test_sum_mode_treats_missing_level_as_level_one(
+    mock_static_game_data, default_settings
+):
+    """未识别的等级按 1 级（贡献 0）计入，不参与折算。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    setting.high_level_treasure_sum_grease_threshold = 200
+
+    passed = classify_essence(
+        _make_essence(
+            ["A", None, None],
+            [StatType.ATTRIBUTE, None, None],
+            [4, None, None],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(
+            ["A", None, None],
+            [StatType.ATTRIBUTE, None, None],
+            [3, None, None],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert failed.quality == EssenceQuality.TRASH
+
+
+def test_non_five_star_sum_mode_uses_own_settings(
+    mock_static_game_data, default_settings
+):
+    """非无瑕基质独立设置下的相加方式与阈值同样生效。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
+    setting.non_five_star_high_level_sum_mode = SumMode.GREASE
+    setting.non_five_star_high_level_sum_grease_threshold = 180
+    essence = _make_essence(
+        ["A", "B", "C"], _FULL_TYPES, [2, 2, 2], rarity=RarityLabel.FOUR
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+def test_non_five_star_sum_mode_inherits_without_separate_settings(
+    mock_static_game_data, default_settings
+):
+    """未开启区分设置时，非无瑕基质沿用无瑕的相加方式与阈值。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = False
+    essence = _make_essence(
+        ["A", "B", "C"], _FULL_TYPES, [2, 2, 2], rarity=RarityLabel.FOUR
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True

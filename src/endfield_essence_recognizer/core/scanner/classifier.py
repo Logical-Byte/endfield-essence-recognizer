@@ -4,6 +4,10 @@
 """
 
 from endfield_essence_recognizer.core.recognition import RarityLabel
+from endfield_essence_recognizer.core.scanner.evaluate import (
+    _grease_sum,
+    _weighted_sum,
+)
 from endfield_essence_recognizer.core.scanner.models import (
     ClassificationResult,
     EssenceData,
@@ -14,6 +18,7 @@ from endfield_essence_recognizer.game_data.static_game_data import StaticGameDat
 from endfield_essence_recognizer.schemas.profile import CUSTOM_ID_PREFIX
 from endfield_essence_recognizer.schemas.user_setting import (
     NonFiveStarBehavior,
+    SumMode,
     TreasureMatchMode,
     UserSetting,
 )
@@ -146,6 +151,38 @@ def _format_high_level_info(
     return f"（含高等级属性词条：{'、'.join(parts)}）"
 
 
+def _resolve_sum_threshold(
+    sum_mode: SumMode,
+    level_threshold: int,
+    weighted_threshold: int,
+    grease_threshold: int,
+) -> int:
+    """按「三项相加」的折算方式取对应阈值。"""
+    if sum_mode == SumMode.WEIGHTED:
+        return weighted_threshold
+    if sum_mode == SumMode.GREASE:
+        return grease_threshold
+    return level_threshold
+
+
+def _sum_high_level_total(
+    levels: list[int | None],
+    stat_types: list[StatType | None],
+    sum_mode: SumMode,
+) -> float:
+    """按折算方式计算三个词条的整体水平。
+
+    等级相加只累加已识别的等级；概率和值 / 冷却脂消耗把未识别的等级按 1 级
+    （贡献 0）计入，与落盘时把 None 视作 1 级的口径一致。
+    """
+    if sum_mode == SumMode.LEVEL:
+        return float(sum(level for level in levels if level is not None))
+    normalized = tuple(1 if level is None else level for level in levels)
+    if sum_mode == SumMode.GREASE:
+        return _grease_sum(normalized, stat_types)
+    return _weighted_sum(normalized, stat_types)
+
+
 def _evaluate_high_level_treasure(
     data: EssenceData,
     setting: UserSetting,
@@ -162,13 +199,19 @@ def _evaluate_high_level_treasure(
     only_require_all = setting.high_level_treasure_only_require_all_entries
 
     if mode == TreasureMatchMode.SUM:
+        sum_mode = setting.high_level_treasure_sum_mode
         present_indexes = [
             i
             for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
             if stat_id is not None and level is not None
         ]
-        total = sum(levels[i] for i in present_indexes)  # type: ignore[misc]
-        if total < setting.high_level_treasure_sum_threshold:
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < _resolve_sum_threshold(
+            sum_mode,
+            setting.high_level_treasure_sum_threshold,
+            setting.high_level_treasure_sum_weighted_threshold,
+            setting.high_level_treasure_sum_grease_threshold,
+        ):
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes
@@ -270,7 +313,10 @@ def _evaluate_non_five_star_high_level(
             "skill": setting.non_five_star_high_level_skill_threshold,
         }
         mode = setting.non_five_star_high_level_match_mode
-        sum_threshold = setting.non_five_star_high_level_sum_threshold
+        sum_mode = setting.non_five_star_high_level_sum_mode
+        sum_level_threshold = setting.non_five_star_high_level_sum_threshold
+        sum_weighted_threshold = setting.non_five_star_high_level_sum_weighted_threshold
+        sum_grease_threshold = setting.non_five_star_high_level_sum_grease_threshold
         only_require_all = setting.non_five_star_high_level_only_require_all_entries
         only_flags_by_type: dict[str, bool] = {
             "attribute": setting.non_five_star_high_level_only_check_attribute,
@@ -287,7 +333,10 @@ def _evaluate_non_five_star_high_level(
             "skill": setting.high_level_treasure_skill_threshold,
         }
         mode = setting.high_level_treasure_match_mode
-        sum_threshold = setting.high_level_treasure_sum_threshold
+        sum_mode = setting.high_level_treasure_sum_mode
+        sum_level_threshold = setting.high_level_treasure_sum_threshold
+        sum_weighted_threshold = setting.high_level_treasure_sum_weighted_threshold
+        sum_grease_threshold = setting.high_level_treasure_sum_grease_threshold
         only_require_all = setting.high_level_treasure_only_require_all_entries
         only_flags_by_type = {
             "attribute": setting.high_level_treasure_only_check_attribute,
@@ -305,8 +354,13 @@ def _evaluate_non_five_star_high_level(
             for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
             if stat_id is not None and level is not None
         ]
-        total = sum(levels[i] for i in present_indexes)  # type: ignore[misc]
-        if total < sum_threshold:
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < _resolve_sum_threshold(
+            sum_mode,
+            sum_level_threshold,
+            sum_weighted_threshold,
+            sum_grease_threshold,
+        ):
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes

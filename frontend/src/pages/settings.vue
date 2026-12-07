@@ -145,23 +145,7 @@
                 </v-radio>
                 <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
                 <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
-                <v-radio value="sum">
-                  <template #label>
-                    <span class="me-2">三项相加 ≥</span>
-                    <v-text-field
-                      v-model.number="highLevelTreasureSumThreshold"
-                      density="compact"
-                      :disabled="!highLevelTreasureEnabled || highLevelTreasureMatchMode !== 'sum'"
-                      hide-details
-                      :max="15"
-                      :min="3"
-                      style="max-width: 90px"
-                      type="number"
-                      variant="outlined"
-                      @click.stop
-                    />
-                  </template>
-                </v-radio>
+                <v-radio label="三项相加：按整体水平判定" value="sum" />
               </v-radio-group>
             </v-col>
             <v-col cols="12" md="8">
@@ -230,6 +214,81 @@
                 <div class="mt-2">例：基础+6、附加+2、附加+5，勾选「附加」、阈值 3 时——</div>
                 <div>关闭此项=宝藏基质（第三个词条的附加+5 达标）；</div>
                 <div>开启此项=养成材料（第二个词条的附加+2 未达标）。</div>
+              </v-alert>
+            </div>
+          </v-expand-transition>
+
+          <v-expand-transition>
+            <div v-if="highLevelTreasureMatchMode === 'sum'">
+              <v-radio-group
+                v-model="highLevelTreasureSumMode"
+                color="primary"
+                density="compact"
+                hide-details
+                inline
+                label="折算方式"
+              >
+                <v-radio label="按等级相加" value="level" />
+                <v-radio label="概率和值" value="weighted" />
+                <v-radio label="冷却脂消耗" value="grease" />
+              </v-radio-group>
+              <v-text-field
+                v-if="highLevelTreasureSumMode === 'level'"
+                v-model.number="highLevelTreasureSumThreshold"
+                class="mt-2"
+                density="compact"
+                hide-details
+                label="三项等级和 ≥"
+                :max="15"
+                :min="3"
+                style="max-width: 220px"
+                type="number"
+                variant="outlined"
+              />
+              <v-text-field
+                v-if="highLevelTreasureSumMode === 'weighted'"
+                v-model.number="highLevelTreasureSumWeightedThreshold"
+                class="mt-2"
+                density="compact"
+                hide-details
+                label="三项概率和值 ≥"
+                :max="200"
+                :min="1"
+                style="max-width: 220px"
+                type="number"
+                variant="outlined"
+              />
+              <v-text-field
+                v-if="highLevelTreasureSumMode === 'grease'"
+                v-model.number="highLevelTreasureSumGreaseThreshold"
+                class="mt-2"
+                density="compact"
+                hide-details
+                label="三项冷却脂消耗 ≥"
+                :max="2400"
+                :min="1"
+                style="max-width: 220px"
+                type="number"
+                variant="outlined"
+              />
+              <v-alert
+                border="start"
+                class="mb-4 mt-2"
+                density="compact"
+                type="info"
+                variant="tonal"
+              >
+                <div v-if="highLevelTreasureSumMode === 'level'">
+                  参考：三项等级直接相加，范围 3~15（例如 +2/+2/+2 = 6、+6/+6/+3 = 15）。
+                </div>
+                <div v-else-if="highLevelTreasureSumMode === 'weighted'">
+                  参考：+1=0、+2=1.67、+3=5.83、+4=15.01、+5=35.01、+6=72.04；技能
+                  +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~177。
+                </div>
+                <div v-else>
+                  参考：+1=0、+2=30、+3=90、+4=210、+5=460、+6=910；技能 +2=120、+3=420（技能上限
+                  +3）。三项合计 0~2240。
+                </div>
               </v-alert>
             </div>
           </v-expand-transition>
@@ -489,23 +548,7 @@
                         </v-radio>
                         <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
                         <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
-                        <v-radio value="sum">
-                          <template #label>
-                            <span class="me-2">三项相加 ≥</span>
-                            <v-text-field
-                              v-model.number="nonFiveStarHighLevelSumThreshold"
-                              density="compact"
-                              :disabled="nonFiveStarHighLevelMatchMode !== 'sum'"
-                              hide-details
-                              :max="15"
-                              :min="3"
-                              style="max-width: 90px"
-                              type="number"
-                              variant="outlined"
-                              @click.stop
-                            />
-                          </template>
-                        </v-radio>
+                        <v-radio label="三项相加：按整体水平判定" value="sum" />
                       </v-radio-group>
                     </v-col>
                     <v-col cols="12" md="8">
@@ -571,6 +614,81 @@
                         variant="tonal"
                       >
                         未使用预刻券时，基质可能出现两个及以上的同类型词条。关闭此项：同一类型只要有一个词条达到阈值即通过；开启此项：同类型的每个词条都必须达到阈值。
+                      </v-alert>
+                    </div>
+                  </v-expand-transition>
+
+                  <v-expand-transition>
+                    <div v-if="nonFiveStarHighLevelMatchMode === 'sum'">
+                      <v-radio-group
+                        v-model="nonFiveStarHighLevelSumMode"
+                        color="primary"
+                        density="compact"
+                        hide-details
+                        inline
+                        label="折算方式"
+                      >
+                        <v-radio label="按等级相加" value="level" />
+                        <v-radio label="概率和值" value="weighted" />
+                        <v-radio label="冷却脂消耗" value="grease" />
+                      </v-radio-group>
+                      <v-text-field
+                        v-if="nonFiveStarHighLevelSumMode === 'level'"
+                        v-model.number="nonFiveStarHighLevelSumThreshold"
+                        class="mt-2"
+                        density="compact"
+                        hide-details
+                        label="三项等级和 ≥"
+                        :max="15"
+                        :min="3"
+                        style="max-width: 220px"
+                        type="number"
+                        variant="outlined"
+                      />
+                      <v-text-field
+                        v-if="nonFiveStarHighLevelSumMode === 'weighted'"
+                        v-model.number="nonFiveStarHighLevelSumWeightedThreshold"
+                        class="mt-2"
+                        density="compact"
+                        hide-details
+                        label="三项概率和值 ≥"
+                        :max="200"
+                        :min="1"
+                        style="max-width: 220px"
+                        type="number"
+                        variant="outlined"
+                      />
+                      <v-text-field
+                        v-if="nonFiveStarHighLevelSumMode === 'grease'"
+                        v-model.number="nonFiveStarHighLevelSumGreaseThreshold"
+                        class="mt-2"
+                        density="compact"
+                        hide-details
+                        label="三项冷却脂消耗 ≥"
+                        :max="2400"
+                        :min="1"
+                        style="max-width: 220px"
+                        type="number"
+                        variant="outlined"
+                      />
+                      <v-alert
+                        border="start"
+                        class="mb-4 mt-2"
+                        density="compact"
+                        type="info"
+                        variant="tonal"
+                      >
+                        <div v-if="nonFiveStarHighLevelSumMode === 'level'">
+                          参考：三项等级直接相加，范围 3~15（例如 +2/+2/+2 = 6、+6/+6/+3 = 15）。
+                        </div>
+                        <div v-else-if="nonFiveStarHighLevelSumMode === 'weighted'">
+                          参考：+1=0、+2=1.67、+3=5.83、+4=15.01、+5=35.01、+6=72.04；技能
+                          +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~177。
+                        </div>
+                        <div v-else>
+                          参考：+1=0、+2=30、+3=90、+4=210、+5=460、+6=910；技能
+                          +2=120、+3=420（技能上限 +3）。三项合计 0~2240。
+                        </div>
                       </v-alert>
                     </div>
                   </v-expand-transition>
@@ -1149,6 +1267,7 @@ function newCustomStat(): CustomStat {
 }
 
 type TreasureMatchMode = 'only' | 'all' | 'any' | 'sum'
+type SumMode = 'level' | 'weighted' | 'grease'
 
 const selectedWeaponIds = ref<string[]>([])
 const treasureEssenceStats = ref<CustomStat[]>([])
@@ -1166,6 +1285,9 @@ const highLevelTreasureSecondaryThreshold = ref(3)
 const highLevelTreasureSkillThreshold = ref(3)
 const highLevelTreasureMatchMode = ref<TreasureMatchMode>('any')
 const highLevelTreasureSumThreshold = ref(6)
+const highLevelTreasureSumMode = ref<SumMode>('level')
+const highLevelTreasureSumWeightedThreshold = ref(12)
+const highLevelTreasureSumGreaseThreshold = ref(180)
 const highLevelTreasureOnlyCheckAttribute = ref(true)
 const highLevelTreasureOnlyCheckSecondary = ref(true)
 const highLevelTreasureOnlyCheckSkill = ref(true)
@@ -1176,6 +1298,9 @@ const nonFiveStarHighLevelSecondaryThreshold = ref(3)
 const nonFiveStarHighLevelSkillThreshold = ref(3)
 const nonFiveStarHighLevelMatchMode = ref<TreasureMatchMode>('any')
 const nonFiveStarHighLevelSumThreshold = ref(6)
+const nonFiveStarHighLevelSumMode = ref<SumMode>('level')
+const nonFiveStarHighLevelSumWeightedThreshold = ref(12)
+const nonFiveStarHighLevelSumGreaseThreshold = ref(180)
 const nonFiveStarHighLevelOnlyCheckAttribute = ref(true)
 const nonFiveStarHighLevelOnlyCheckSecondary = ref(true)
 const nonFiveStarHighLevelOnlyCheckSkill = ref(true)
@@ -1435,6 +1560,15 @@ const config = computed(() => {
       15,
       Math.max(3, Number(highLevelTreasureSumThreshold.value) || 6),
     ),
+    high_level_treasure_sum_mode: highLevelTreasureSumMode.value,
+    high_level_treasure_sum_weighted_threshold: Math.min(
+      200,
+      Math.max(1, Number(highLevelTreasureSumWeightedThreshold.value) || 12),
+    ),
+    high_level_treasure_sum_grease_threshold: Math.min(
+      2400,
+      Math.max(1, Number(highLevelTreasureSumGreaseThreshold.value) || 180),
+    ),
     high_level_treasure_only_check_attribute: highLevelTreasureOnlyCheckAttribute.value,
     high_level_treasure_only_check_secondary: highLevelTreasureOnlyCheckSecondary.value,
     high_level_treasure_only_check_skill: highLevelTreasureOnlyCheckSkill.value,
@@ -1447,6 +1581,15 @@ const config = computed(() => {
     non_five_star_high_level_sum_threshold: Math.min(
       15,
       Math.max(3, Number(nonFiveStarHighLevelSumThreshold.value) || 6),
+    ),
+    non_five_star_high_level_sum_mode: nonFiveStarHighLevelSumMode.value,
+    non_five_star_high_level_sum_weighted_threshold: Math.min(
+      200,
+      Math.max(1, Number(nonFiveStarHighLevelSumWeightedThreshold.value) || 12),
+    ),
+    non_five_star_high_level_sum_grease_threshold: Math.min(
+      2400,
+      Math.max(1, Number(nonFiveStarHighLevelSumGreaseThreshold.value) || 180),
     ),
     non_five_star_high_level_only_check_attribute: nonFiveStarHighLevelOnlyCheckAttribute.value,
     non_five_star_high_level_only_check_secondary: nonFiveStarHighLevelOnlyCheckSecondary.value,
@@ -1498,6 +1641,9 @@ async function getConfig() {
     high_level_treasure_skill_threshold,
     high_level_treasure_match_mode,
     high_level_treasure_sum_threshold,
+    high_level_treasure_sum_mode,
+    high_level_treasure_sum_weighted_threshold,
+    high_level_treasure_sum_grease_threshold,
     high_level_treasure_only_check_attribute,
     high_level_treasure_only_check_secondary,
     high_level_treasure_only_check_skill,
@@ -1508,6 +1654,9 @@ async function getConfig() {
     non_five_star_high_level_skill_threshold,
     non_five_star_high_level_match_mode,
     non_five_star_high_level_sum_threshold,
+    non_five_star_high_level_sum_mode,
+    non_five_star_high_level_sum_weighted_threshold,
+    non_five_star_high_level_sum_grease_threshold,
     non_five_star_high_level_only_check_attribute,
     non_five_star_high_level_only_check_secondary,
     non_five_star_high_level_only_check_skill,
@@ -1551,6 +1700,9 @@ async function getConfig() {
   highLevelTreasureSkillThreshold.value = high_level_treasure_skill_threshold
   highLevelTreasureMatchMode.value = high_level_treasure_match_mode || 'any'
   highLevelTreasureSumThreshold.value = high_level_treasure_sum_threshold || 6
+  highLevelTreasureSumMode.value = high_level_treasure_sum_mode || 'level'
+  highLevelTreasureSumWeightedThreshold.value = high_level_treasure_sum_weighted_threshold || 12
+  highLevelTreasureSumGreaseThreshold.value = high_level_treasure_sum_grease_threshold || 180
   highLevelTreasureOnlyCheckAttribute.value = high_level_treasure_only_check_attribute !== false
   highLevelTreasureOnlyCheckSecondary.value = high_level_treasure_only_check_secondary !== false
   highLevelTreasureOnlyCheckSkill.value = high_level_treasure_only_check_skill !== false
@@ -1562,6 +1714,11 @@ async function getConfig() {
   nonFiveStarHighLevelSkillThreshold.value = non_five_star_high_level_skill_threshold || 3
   nonFiveStarHighLevelMatchMode.value = non_five_star_high_level_match_mode || 'any'
   nonFiveStarHighLevelSumThreshold.value = non_five_star_high_level_sum_threshold || 6
+  nonFiveStarHighLevelSumMode.value = non_five_star_high_level_sum_mode || 'level'
+  nonFiveStarHighLevelSumWeightedThreshold.value =
+    non_five_star_high_level_sum_weighted_threshold || 12
+  nonFiveStarHighLevelSumGreaseThreshold.value =
+    non_five_star_high_level_sum_grease_threshold || 180
   nonFiveStarHighLevelOnlyCheckAttribute.value =
     non_five_star_high_level_only_check_attribute !== false
   nonFiveStarHighLevelOnlyCheckSecondary.value =
