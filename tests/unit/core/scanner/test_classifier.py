@@ -300,8 +300,8 @@ def test_non_five_star_all_mode_requires_three_stat_types(
     assert result.is_high_level is False
 
 
-def test_only_mode_missing_type_is_ignored(mock_static_game_data, default_settings):
-    """「仅」模式三项全勾选：缺失的类型不参与判定，其余两项达标即为宝藏。"""
+def test_only_mode_missing_checked_type_fails(mock_static_game_data, default_settings):
+    """「仅」模式勾选即要求存在：技能整行缺失时该项不达标，不能靠其余两项通过。"""
     setting = _enable_only_mode(default_settings)
     essence = _make_essence(
         ["A", "B", None],
@@ -311,23 +311,74 @@ def test_only_mode_missing_type_is_ignored(mock_static_game_data, default_settin
 
     result = classify_essence(essence, setting, mock_static_game_data)
 
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_only_mode_subset_selection_requires_each_checked_type(
+    mock_static_game_data, default_settings
+):
+    """只勾选附加+技能、阈值 2：附加+2 达标但技能缺失 → 养成材料。"""
+    setting = _enable_only_mode(default_settings, False, True, True, threshold=2)
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [6, 2, None],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_only_mode_high_purity_single_checked_type_treasure(
+    mock_static_game_data, default_settings
+):
+    """高纯基质只有两条词条：只勾选存在的附加（+3）→ 宝藏。
+
+    「勾选即要求存在」不要求凑够三类，勾选的那一项存在且达标即可。
+    """
+    setting = _enable_only_mode(default_settings, False, True, False, threshold=3)
+    essence = _make_essence(
+        ["B", None, None],
+        [StatType.SECONDARY, None, None],
+        [3, None, None],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
     assert result.quality == EssenceQuality.TREASURE
     assert result.is_high_level is True
 
 
-def test_only_mode_duplicate_type_evaluated_per_entry(
+def test_only_mode_high_purity_checked_type_absent_fails(
     mock_static_game_data, default_settings
 ):
-    """「仅」模式：技能类型被重复的附加顶替时，按各词条自身类型的阈值判定。
+    """高纯基质只有附加：同时勾选技能时技能不存在 → 养成材料。"""
+    setting = _enable_only_mode(default_settings, False, True, True, threshold=2)
+    essence = _make_essence(
+        ["B", None, None],
+        [StatType.SECONDARY, None, None],
+        [3, None, None],
+        rarity=RarityLabel.FOUR,
+    )
 
-    两个附加词条的等级都达到附加属性阈值 → 宝藏（缺失的技能类型不参与判定，
-    这与「和」要求三个类型齐备的语义不同）。
-    """
-    setting = _enable_only_mode(default_settings)
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+
+
+def test_only_mode_duplicate_type_lenient_uses_any_entry(
+    mock_static_game_data, default_settings
+):
+    """只勾选附加时，同类型多个词条按默认宽松口径：任一个达标即通过。"""
+    setting = _enable_only_mode(default_settings, False, True, False, threshold=3)
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
-        [1, 2, 3],
+        [3, 2, 4],
     )
 
     result = classify_essence(essence, setting, mock_static_game_data)
@@ -365,10 +416,10 @@ def test_only_mode_ignores_unchecked_types(mock_static_game_data, default_settin
     assert result.is_high_level is True
 
 
-def test_non_five_star_only_mode_missing_type_is_ignored(
+def test_non_five_star_only_mode_missing_checked_type_fails(
     mock_static_game_data, default_settings
 ):
-    """非无瑕基质独立设置下的「仅」模式：缺失的类型同样不参与判定。"""
+    """非无瑕基质独立设置下的「仅」模式同样遵循"勾选即要求存在"。"""
     setting = default_settings
     setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
     setting.non_five_star_separate_high_level_settings = True
@@ -388,8 +439,8 @@ def test_non_five_star_only_mode_missing_type_is_ignored(
 
     result = classify_essence(essence, setting, mock_static_game_data)
 
-    assert result.quality == EssenceQuality.TREASURE
-    assert result.is_high_level is True
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
 
 
 def test_only_mode_lenient_allows_single_entry_above_threshold(
@@ -398,9 +449,9 @@ def test_only_mode_lenient_allows_single_entry_above_threshold(
     """「仅」默认（严格开关关闭）：同类型只要一个词条达标即通过。
 
     未使用预刻券时会出现 A/B/B 这类同类型多词条：附加+2 未达阈值 3、
-    附加+4 达标，宽松口径下附加类型记为通过。
+    附加+4 达标，宽松口径下附加类型记为通过（只勾选附加，基础未勾选）。
     """
-    setting = _enable_only_mode(default_settings, threshold=3)
+    setting = _enable_only_mode(default_settings, False, True, False, threshold=3)
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
@@ -417,7 +468,9 @@ def test_only_mode_strict_requires_every_entry_of_same_type(
     mock_static_game_data, default_settings
 ):
     """严格开关开启：同类型的每个词条都要达标，附加+2 未达标 → 养成材料。"""
-    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    setting = _enable_only_mode(
+        default_settings, False, True, False, threshold=3, require_all_entries=True
+    )
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
@@ -434,7 +487,9 @@ def test_only_mode_strict_passes_when_every_entry_meets_threshold(
     mock_static_game_data, default_settings
 ):
     """严格开关开启且同类型词条都达标 → 宝藏。"""
-    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    setting = _enable_only_mode(
+        default_settings, False, True, False, threshold=3, require_all_entries=True
+    )
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
@@ -447,11 +502,13 @@ def test_only_mode_strict_passes_when_every_entry_meets_threshold(
     assert result.is_high_level is True
 
 
-def test_only_mode_strict_still_ignores_missing_types(
+def test_only_mode_strict_missing_checked_type_fails(
     mock_static_game_data, default_settings
 ):
-    """严格开关只收紧"识别到的同类型词条"，整行缺失的类型仍不参与判定。"""
-    setting = _enable_only_mode(default_settings, threshold=3, require_all_entries=True)
+    """严格开关下勾选的类型缺失同样不成立（存在性要求与严格口径互不替代）。"""
+    setting = _enable_only_mode(
+        default_settings, False, True, True, threshold=3, require_all_entries=True
+    )
     essence = _make_essence(
         ["A", "B", None],
         [StatType.ATTRIBUTE, StatType.SECONDARY, None],
@@ -460,8 +517,8 @@ def test_only_mode_strict_still_ignores_missing_types(
 
     result = classify_essence(essence, setting, mock_static_game_data)
 
-    assert result.quality == EssenceQuality.TREASURE
-    assert result.is_high_level is True
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
 
 
 def test_require_all_entries_flag_does_not_affect_any_mode(
@@ -499,6 +556,9 @@ def test_non_five_star_only_mode_strict_requires_every_entry(
     setting.non_five_star_high_level_secondary_threshold = 3
     setting.non_five_star_high_level_skill_threshold = 3
     setting.non_five_star_high_level_only_require_all_entries = True
+    setting.non_five_star_high_level_only_check_attribute = False
+    setting.non_five_star_high_level_only_check_secondary = True
+    setting.non_five_star_high_level_only_check_skill = False
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
@@ -519,7 +579,14 @@ def test_non_five_star_only_mode_inherits_strict_flag_without_separate_settings(
     setting = default_settings
     setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
     setting.non_five_star_separate_high_level_settings = False
-    _enable_only_mode(setting, threshold=3, require_all_entries=True)
+    _enable_only_mode(
+        setting,
+        False,
+        True,
+        False,
+        threshold=3,
+        require_all_entries=True,
+    )
     essence = _make_essence(
         ["A", "B", "B"],
         [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],

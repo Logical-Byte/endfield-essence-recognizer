@@ -196,9 +196,10 @@ def _evaluate_high_level_treasure(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定；整行缺失的类型
-        # 同样不参与（缺失就无从判定）。未使用预刻券时游戏本身就可能出现两个及
-        # 以上的同类型词条，此时按 only_require_all 决定是任一达标还是全部达标。
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定。勾选即要求存在：
+        # 勾选的类型整行未识别到（类型为 None）时，该项直接记不达标。未使用预刻
+        # 券时游戏本身就可能出现两个及以上的同类型词条，此时按 only_require_all
+        # 决定是任一达标还是全部达标。
         per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
@@ -213,8 +214,14 @@ def _evaluate_high_level_treasure(
             if m:
                 type_matched_indexes.setdefault(slot, []).append(i)
 
+        # 勾选但整行缺失的类型补空集合：下面按"非空且（任一/全部）达标"汇总，
+        # 空集合即不达标，避免缺失类型从判定集合里消失（等于被放宽掉）
+        for slot, checked in only_flags_by_type.items():
+            if checked:
+                per_type_entries.setdefault(slot, [])
+
         eval_matches = [
-            all(entries) if only_require_all else any(entries)
+            bool(entries) and (all(entries) if only_require_all else any(entries))
             for entries in per_type_entries.values()
         ]
         matched_indexes = [
@@ -315,9 +322,10 @@ def _evaluate_non_five_star_high_level(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定；整行缺失的类型
-        # 同样不参与（缺失就无从判定）。未使用预刻券时游戏本身就可能出现两个及
-        # 以上的同类型词条，此时按 only_require_all 决定是任一达标还是全部达标。
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定。勾选即要求存在：
+        # 勾选的类型整行未识别到（类型为 None）时，该项直接记不达标。未使用预刻
+        # 券时游戏本身就可能出现两个及以上的同类型词条，此时按 only_require_all
+        # 决定是任一达标还是全部达标。
         per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
@@ -332,8 +340,14 @@ def _evaluate_non_five_star_high_level(
             if m:
                 type_matched_indexes.setdefault(slot, []).append(i)
 
+        # 勾选但整行缺失的类型补空集合：下面按"非空且（任一/全部）达标"汇总，
+        # 空集合即不达标，避免缺失类型从判定集合里消失（等于被放宽掉）
+        for slot, checked in only_flags_by_type.items():
+            if checked:
+                per_type_entries.setdefault(slot, [])
+
         eval_matches = [
-            all(entries) if only_require_all else any(entries)
+            bool(entries) and (all(entries) if only_require_all else any(entries))
             for entries in per_type_entries.values()
         ]
         matched_indexes = [
