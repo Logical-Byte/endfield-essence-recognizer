@@ -334,18 +334,26 @@ def test_user_setting_schema_stability():
         "high_level_treasure_skill_threshold",
         "high_level_treasure_match_mode",
         "high_level_treasure_sum_threshold",
+        "high_level_treasure_sum_mode",
+        "high_level_treasure_sum_weighted_threshold",
+        "high_level_treasure_sum_grease_threshold",
         "high_level_treasure_only_check_attribute",
         "high_level_treasure_only_check_secondary",
         "high_level_treasure_only_check_skill",
+        "high_level_treasure_only_require_all_entries",
         "non_five_star_separate_high_level_settings",
         "non_five_star_high_level_attribute_threshold",
         "non_five_star_high_level_secondary_threshold",
         "non_five_star_high_level_skill_threshold",
         "non_five_star_high_level_match_mode",
         "non_five_star_high_level_sum_threshold",
+        "non_five_star_high_level_sum_mode",
+        "non_five_star_high_level_sum_weighted_threshold",
+        "non_five_star_high_level_sum_grease_threshold",
         "non_five_star_high_level_only_check_attribute",
         "non_five_star_high_level_only_check_secondary",
         "non_five_star_high_level_only_check_skill",
+        "non_five_star_high_level_only_require_all_entries",
         "same_type_treasure_limit_enabled",
         "same_type_treasure_limit",
         "same_type_group_mode",
@@ -584,6 +592,115 @@ def test_migration_sets_all_required_fields():
     assert migrated.window_height == 900
     assert migrated.window_last_width == 1600
     assert migrated.window_last_height == 900
+
+    # v11→v12 补充的字段（「仅」模式的严格判定开关 + 「三项相加」的折算方式）
+    assert migrated.high_level_treasure_only_require_all_entries is False
+    assert migrated.non_five_star_high_level_only_require_all_entries is False
+    assert migrated.high_level_treasure_sum_mode == "level"
+    assert migrated.high_level_treasure_sum_weighted_threshold == 12
+    assert migrated.high_level_treasure_sum_grease_threshold == 180
+    assert migrated.non_five_star_high_level_sum_mode == "level"
+    assert migrated.non_five_star_high_level_sum_weighted_threshold == 12
+    assert migrated.non_five_star_high_level_sum_grease_threshold == 180
+
+
+def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
+    """v11 → v12：严格开关默认关闭、相加方式默认按等级相加，既有设置不受影响。"""
+    migrated = UserSetting.migrate_from_old_version(
+        {
+            "version": 11,
+            "high_level_treasure_match_mode": "only",
+            "non_five_star_high_level_match_mode": "only",
+            "high_level_treasure_only_check_skill": False,
+            "high_level_treasure_sum_threshold": 9,
+        }
+    )
+
+    assert migrated.version == UserSetting._VERSION
+    assert migrated.high_level_treasure_only_require_all_entries is False
+    assert migrated.non_five_star_high_level_only_require_all_entries is False
+    assert migrated.high_level_treasure_sum_mode == "level"
+    assert migrated.high_level_treasure_sum_weighted_threshold == 12
+    assert migrated.high_level_treasure_sum_grease_threshold == 180
+    assert migrated.non_five_star_high_level_sum_mode == "level"
+    # 既有设置原样保留
+    assert migrated.high_level_treasure_match_mode == "only"
+    assert migrated.high_level_treasure_only_check_skill is False
+    assert migrated.high_level_treasure_sum_threshold == 9
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("high_level_treasure_sum_weighted_threshold", 178),
+        ("high_level_treasure_sum_grease_threshold", 2241),
+        ("non_five_star_high_level_sum_weighted_threshold", 178),
+        ("non_five_star_high_level_sum_grease_threshold", 2241),
+        ("high_level_treasure_sum_weighted_threshold", -1),
+        ("high_level_treasure_sum_grease_threshold", -1),
+    ],
+)
+def test_sum_threshold_rejects_unattainable_values(field, value):
+    """相加阈值只接受可达区间：越界值会让该模式静默失效（永远非宝藏）。"""
+    with pytest.raises(ValidationError):
+        UserSetting(**{field: value})
+
+
+def test_sum_threshold_accepts_full_attainable_range():
+    """0 分（三项全 +1）与三项最高分（概率 177、冷却脂 2240）都必须可选。"""
+    setting = UserSetting(
+        high_level_treasure_sum_weighted_threshold=0,
+        high_level_treasure_sum_grease_threshold=0,
+        non_five_star_high_level_sum_weighted_threshold=0,
+        non_five_star_high_level_sum_grease_threshold=0,
+    )
+    assert setting.high_level_treasure_sum_weighted_threshold == 0
+    assert setting.high_level_treasure_sum_grease_threshold == 0
+
+    upper = UserSetting(
+        high_level_treasure_sum_weighted_threshold=177,
+        high_level_treasure_sum_grease_threshold=2240,
+        non_five_star_high_level_sum_weighted_threshold=177,
+        non_five_star_high_level_sum_grease_threshold=2240,
+    )
+    assert upper.high_level_treasure_sum_weighted_threshold == 177
+    assert upper.high_level_treasure_sum_grease_threshold == 2240
+
+
+def test_sum_threshold_upper_bounds_match_attainable_max():
+    """上限必须正好等于折算表能算出的最高分，避免两份数字各自漂移。
+
+    折算表在 `core/scanner/evaluate.py`，阈值上限在 schema 里用字面量声明；
+    这条测试把两者钉在一起：上限既不能高于最高分（否则该模式静默失效），
+    也不能低于最高分（否则用户无法表达「只要满分」）。
+    """
+    from endfield_essence_recognizer.core.scanner.evaluate import (
+        _grease_sum,
+        _weighted_sum,
+    )
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    full_types = [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
+    best_levels = (6, 6, 3)  # 两个 +6 词条 + 技能上限 +3
+
+    def upper_bound(field_name: str) -> int:
+        metadata = UserSetting.model_fields[field_name].metadata
+        bounds = [item.le for item in metadata if hasattr(item, "le")]
+        assert bounds, f"{field_name} 没有上限约束"
+        return bounds[0]
+
+    assert upper_bound("high_level_treasure_sum_weighted_threshold") == int(
+        _weighted_sum(best_levels, full_types)
+    )
+    assert upper_bound("high_level_treasure_sum_grease_threshold") == int(
+        _grease_sum(best_levels, full_types)
+    )
+    assert upper_bound("non_five_star_high_level_sum_weighted_threshold") == int(
+        _weighted_sum(best_levels, full_types)
+    )
+    assert upper_bound("non_five_star_high_level_sum_grease_threshold") == int(
+        _grease_sum(best_levels, full_types)
+    )
 
 
 @pytest.mark.parametrize("from_version", range(2, UserSetting._VERSION))

@@ -59,7 +59,26 @@ class TreasureMatchMode(StrEnum):
     """Any configured slot can match."""
 
     SUM = "sum"
-    """三项词条等级之和达到设定阈值即匹配（仅用于高等级属性判定）。"""
+    """三项词条按设定方式折算后达到阈值即匹配（仅用于高等级属性判定）。"""
+
+
+class SumMode(StrEnum):
+    """「三项相加」模式如何折算三个词条的整体水平。
+
+    单个词条的判定（仅/和/或）看的是各自等级，只有相加模式需要把三个词条
+    合成为一个整体水平，因此才需要选择折算方式。
+    """
+
+    LEVEL = "level"
+    """按等级直接相加（+1~+6 计作 1~6），三项合计 3~15。"""
+
+    WEIGHTED = "weighted"
+    """按升级难度加权的概率和值（+1=0、+2=1.67、+3=5.83、+4=15.01、
+    +5=35.01、+6=72.04；技能 +2=9.17、+3=32.98），三项合计 0~177。"""
+
+    GREASE = "grease"
+    """按从 1 级升到该等级所需的冷却脂总量折算（+1=0、+2=30、+3=90、
+    +4=210、+5=460、+6=910；技能 +2=120、+3=420），三项合计 0~2240。"""
 
 
 class SameTypeGroupMode(StrEnum):
@@ -175,7 +194,7 @@ class EssenceStats(BaseModel):
 
 
 class UserSetting(BaseModel):
-    _VERSION: ClassVar[int] = 11
+    _VERSION: ClassVar[int] = 12
 
     version: int = _VERSION
 
@@ -201,12 +220,32 @@ class UserSetting(BaseModel):
     """高等级属性词条的匹配方式：仅/和/或/三项相加。"""
     high_level_treasure_sum_threshold: int = Field(default=6, ge=3, le=15)
     """三项相加模式下，三个词条等级之和的阈值（3~15）。"""
+    high_level_treasure_sum_mode: SumMode = SumMode.LEVEL
+    """「三项相加」的折算方式：等级相加 / 概率和值 / 冷却脂消耗。"""
+    high_level_treasure_sum_weighted_threshold: int = Field(default=12, ge=0, le=177)
+    """概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，与等级和默认 6 同档）。
+
+    上限 177 是三项可达的最高分（+6/+6/+3 ≈ 177.07），设得更高则永远达不到，
+    会让该模式下所有基质都判为养成材料；下限 0 对应三项全为 +1 的 0 分。
+    """
+    high_level_treasure_sum_grease_threshold: int = Field(default=180, ge=0, le=2240)
+    """冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，与等级和默认 6 同档）。
+
+    上限 2240 是三项可达的最高消耗（+6/+6/+3 = 910+910+420）；下限 0 对应三项
+    全为 +1 的 0 分。
+    """
     high_level_treasure_only_check_attribute: bool = True
     """仅模式下是否检查基础属性槽位"""
     high_level_treasure_only_check_secondary: bool = True
     """仅模式下是否检查附加属性槽位"""
     high_level_treasure_only_check_skill: bool = True
     """仅模式下是否检查技能属性槽位"""
+    high_level_treasure_only_require_all_entries: bool = False
+    """「仅」模式下同类型出现多个词条时，是否要求全部达标。
+
+    未使用预刻券时，基质本身就可能出现两个及以上的同类型词条。关闭时（默认）
+    该类型只要有一个词条达到阈值即通过；开启时同类型的每个词条都必须达标。
+    """
 
     # 非无瑕基质专用的高等级判定设置
     non_five_star_separate_high_level_settings: bool = False
@@ -221,12 +260,24 @@ class UserSetting(BaseModel):
     """非无瑕基质高等级属性词条的匹配方式：仅/和/或/三项相加。"""
     non_five_star_high_level_sum_threshold: int = Field(default=6, ge=3, le=15)
     """非无瑕基质三项相加模式下，三个词条等级之和的阈值（3~15）。"""
+    non_five_star_high_level_sum_mode: SumMode = SumMode.LEVEL
+    """非无瑕基质「三项相加」的折算方式。"""
+    non_five_star_high_level_sum_weighted_threshold: int = Field(
+        default=12, ge=0, le=177
+    )
+    """非无瑕基质概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，上限 177）。"""
+    non_five_star_high_level_sum_grease_threshold: int = Field(
+        default=180, ge=0, le=2240
+    )
+    """非无瑕基质冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，上限 2240）。"""
     non_five_star_high_level_only_check_attribute: bool = True
     """非无瑕基质仅模式下是否检查基础属性槽位"""
     non_five_star_high_level_only_check_secondary: bool = True
     """非无瑕基质仅模式下是否检查附加属性槽位"""
     non_five_star_high_level_only_check_skill: bool = True
     """非无瑕基质仅模式下是否检查技能属性槽位"""
+    non_five_star_high_level_only_require_all_entries: bool = False
+    """非无瑕基质「仅」模式下同类型出现多个词条时，是否要求全部达标。"""
 
     same_type_treasure_limit_enabled: bool = True
     """是否启用同类型宝藏基质数量上限。"""
@@ -470,6 +521,22 @@ class UserSetting(BaseModel):
         data.setdefault("window_last_width", 1600)
         data.setdefault("window_last_height", 900)
 
+    @staticmethod
+    def _migrate_v11_to_v12(data: dict) -> None:
+        """v11 → v12: 添加「仅」模式的严格判定开关与「三项相加」的折算方式。
+
+        未发布前的同一次变更合并到同一个版本号：严格开关默认关闭（保持旧判定），
+        相加方式默认按等级相加（保持旧行为），另两种折算的阈值给 +2/+2/+2 档默认值。
+        """
+        data.setdefault("high_level_treasure_only_require_all_entries", False)
+        data.setdefault("non_five_star_high_level_only_require_all_entries", False)
+        data.setdefault("high_level_treasure_sum_mode", "level")
+        data.setdefault("high_level_treasure_sum_weighted_threshold", 12)
+        data.setdefault("high_level_treasure_sum_grease_threshold", 180)
+        data.setdefault("non_five_star_high_level_sum_mode", "level")
+        data.setdefault("non_five_star_high_level_sum_weighted_threshold", 12)
+        data.setdefault("non_five_star_high_level_sum_grease_threshold", 180)
+
     # 迁移函数映射表：版本号 -> 迁移函数
     # 使用 __func__ 提取底层函数，避免存储 staticmethod 对象（兼容性更好）
     _MIGRATIONS: ClassVar[dict[int, Any]] = {
@@ -482,6 +549,7 @@ class UserSetting(BaseModel):
         8: _migrate_v8_to_v9.__func__,
         9: _migrate_v9_to_v10.__func__,
         10: _migrate_v10_to_v11.__func__,
+        11: _migrate_v11_to_v12.__func__,
     }
 
     @classmethod

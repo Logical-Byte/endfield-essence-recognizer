@@ -4,6 +4,10 @@
 """
 
 from endfield_essence_recognizer.core.recognition import RarityLabel
+from endfield_essence_recognizer.core.scanner.evaluate import (
+    _grease_sum,
+    _weighted_sum,
+)
 from endfield_essence_recognizer.core.scanner.models import (
     ClassificationResult,
     EssenceData,
@@ -14,6 +18,7 @@ from endfield_essence_recognizer.game_data.static_game_data import StaticGameDat
 from endfield_essence_recognizer.schemas.profile import CUSTOM_ID_PREFIX
 from endfield_essence_recognizer.schemas.user_setting import (
     NonFiveStarBehavior,
+    SumMode,
     TreasureMatchMode,
     UserSetting,
 )
@@ -53,6 +58,18 @@ _TYPE_TO_SLOT: dict[StatType, str] = {
     StatType.SECONDARY: "secondary",
     StatType.SKILL: "skill",
 }
+
+
+def _has_all_stat_types(stat_types: list[StatType | None]) -> bool:
+    """判断三个语义类型（基础 / 附加 / 技能）是否齐备。
+
+    无瑕基质固定有这三个词条，所以"缺词条"只会表现为某个类型空缺、另一个
+    类型被重复识别（词条识别串位）。「和」判定要求三项全部达标，必须同时
+    校验类型齐备 —— 只看"每个位置 >= 自身类型的阈值"时，重复类型会顶替
+    缺失类型的位置，把缺词条的基质误判为宝藏。
+    """
+    present_types = {stat_type for stat_type in stat_types if stat_type is not None}
+    return present_types >= set(_TYPE_TO_SLOT)
 
 
 def _get_threshold_for_type(
@@ -134,6 +151,47 @@ def _format_high_level_info(
     return f"（含高等级属性词条：{'、'.join(parts)}）"
 
 
+def _resolve_sum_threshold(
+    sum_mode: SumMode,
+    level_threshold: int,
+    weighted_threshold: int,
+    grease_threshold: int,
+) -> int:
+    """按「三项相加」的折算方式取对应阈值。"""
+    if sum_mode == SumMode.WEIGHTED:
+        return weighted_threshold
+    if sum_mode == SumMode.GREASE:
+        return grease_threshold
+    return level_threshold
+
+
+def _sum_high_level_total(
+    levels: list[int | None],
+    stat_types: list[StatType | None],
+    sum_mode: SumMode,
+) -> float:
+    """按折算方式计算三个词条的整体水平。
+
+    只累加属性也识别出来的词条：属性未识别（stat_type 为 None）时，等级读数
+    再高也无法确认是哪一档词条，与「仅」「和」「或」一致按不达标处理；概率
+    和值 / 冷却脂消耗还依赖类型选档位表（技能上限 +3），类型不明会让未知行
+    按 12 档表计分从而高估整体水平。
+
+    属性已识别但等级读数缺失时，按 1 级（贡献 0）计入，与落盘时把 None 视作
+    1 级的口径一致。
+    """
+    recognized_levels = [
+        None if stat_type is None else level
+        for level, stat_type in zip(levels, stat_types, strict=True)
+    ]
+    if sum_mode == SumMode.LEVEL:
+        return float(sum(level for level in recognized_levels if level is not None))
+    normalized = tuple(1 if level is None else level for level in recognized_levels)
+    if sum_mode == SumMode.GREASE:
+        return _grease_sum(normalized, stat_types)
+    return _weighted_sum(normalized, stat_types)
+
+
 def _evaluate_high_level_treasure(
     data: EssenceData,
     setting: UserSetting,
@@ -147,15 +205,22 @@ def _evaluate_high_level_treasure(
     stat_types = data.stat_types
     levels = data.levels
     mode = setting.high_level_treasure_match_mode
+    only_require_all = setting.high_level_treasure_only_require_all_entries
 
     if mode == TreasureMatchMode.SUM:
+        sum_mode = setting.high_level_treasure_sum_mode
         present_indexes = [
             i
             for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
             if stat_id is not None and level is not None
         ]
-        total = sum(levels[i] for i in present_indexes)  # type: ignore[misc]
-        if total < setting.high_level_treasure_sum_threshold:
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < _resolve_sum_threshold(
+            sum_mode,
+            setting.high_level_treasure_sum_threshold,
+            setting.high_level_treasure_sum_weighted_threshold,
+            setting.high_level_treasure_sum_grease_threshold,
+        ):
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes
@@ -183,8 +248,11 @@ def _evaluate_high_level_treasure(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：按类型分组，每种勾选的类型只要至少有一个词条达标即可
-        type_has_match: dict[str, bool] = {}
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定。勾选即要求存在：
+        # 勾选的类型整行未识别到（类型为 None）时，该项直接记不达标。未使用预刻
+        # 券时游戏本身就可能出现两个及以上的同类型词条，此时按 only_require_all
+        # 决定是任一达标还是全部达标。
+        per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
             zip(original_slot_matches, stat_types, strict=True)
@@ -194,14 +262,20 @@ def _evaluate_high_level_treasure(
             slot = _TYPE_TO_SLOT.get(st, "")
             if not only_flags_by_type.get(slot, False):
                 continue
-            if slot not in type_has_match:
-                type_has_match[slot] = False
-                type_matched_indexes[slot] = []
+            per_type_entries.setdefault(slot, []).append(m)
             if m:
-                type_has_match[slot] = True
-                type_matched_indexes[slot].append(i)
+                type_matched_indexes.setdefault(slot, []).append(i)
 
-        eval_matches = list(type_has_match.values())
+        # 勾选但整行缺失的类型补空集合：下面按"非空且（任一/全部）达标"汇总，
+        # 空集合即不达标，避免缺失类型从判定集合里消失（等于被放宽掉）
+        for slot, checked in only_flags_by_type.items():
+            if checked:
+                per_type_entries.setdefault(slot, [])
+
+        eval_matches = [
+            bool(entries) and (all(entries) if only_require_all else any(entries))
+            for entries in per_type_entries.values()
+        ]
         matched_indexes = [
             idx
             for indexes in type_matched_indexes.values()
@@ -216,6 +290,11 @@ def _evaluate_high_level_treasure(
             matched_indexes = (
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
+
+    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
+    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""
@@ -243,7 +322,11 @@ def _evaluate_non_five_star_high_level(
             "skill": setting.non_five_star_high_level_skill_threshold,
         }
         mode = setting.non_five_star_high_level_match_mode
-        sum_threshold = setting.non_five_star_high_level_sum_threshold
+        sum_mode = setting.non_five_star_high_level_sum_mode
+        sum_level_threshold = setting.non_five_star_high_level_sum_threshold
+        sum_weighted_threshold = setting.non_five_star_high_level_sum_weighted_threshold
+        sum_grease_threshold = setting.non_five_star_high_level_sum_grease_threshold
+        only_require_all = setting.non_five_star_high_level_only_require_all_entries
         only_flags_by_type: dict[str, bool] = {
             "attribute": setting.non_five_star_high_level_only_check_attribute,
             "secondary": setting.non_five_star_high_level_only_check_secondary,
@@ -259,7 +342,11 @@ def _evaluate_non_five_star_high_level(
             "skill": setting.high_level_treasure_skill_threshold,
         }
         mode = setting.high_level_treasure_match_mode
-        sum_threshold = setting.high_level_treasure_sum_threshold
+        sum_mode = setting.high_level_treasure_sum_mode
+        sum_level_threshold = setting.high_level_treasure_sum_threshold
+        sum_weighted_threshold = setting.high_level_treasure_sum_weighted_threshold
+        sum_grease_threshold = setting.high_level_treasure_sum_grease_threshold
+        only_require_all = setting.high_level_treasure_only_require_all_entries
         only_flags_by_type = {
             "attribute": setting.high_level_treasure_only_check_attribute,
             "secondary": setting.high_level_treasure_only_check_secondary,
@@ -276,8 +363,13 @@ def _evaluate_non_five_star_high_level(
             for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
             if stat_id is not None and level is not None
         ]
-        total = sum(levels[i] for i in present_indexes)  # type: ignore[misc]
-        if total < sum_threshold:
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < _resolve_sum_threshold(
+            sum_mode,
+            sum_level_threshold,
+            sum_weighted_threshold,
+            sum_grease_threshold,
+        ):
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes
@@ -293,8 +385,11 @@ def _evaluate_non_five_star_high_level(
             original_slot_matches.append(level >= threshold)
 
     if mode == TreasureMatchMode.ONLY:
-        # ONLY 模式：按类型分组，每种勾选的类型只要至少有一个词条达标即可
-        type_has_match: dict[str, bool] = {}
+        # ONLY 模式：只检查勾选的类型，未勾选的类型不参与判定。勾选即要求存在：
+        # 勾选的类型整行未识别到（类型为 None）时，该项直接记不达标。未使用预刻
+        # 券时游戏本身就可能出现两个及以上的同类型词条，此时按 only_require_all
+        # 决定是任一达标还是全部达标。
+        per_type_entries: dict[str, list[bool]] = {}
         type_matched_indexes: dict[str, list[int]] = {}
         for i, (m, st) in enumerate(
             zip(original_slot_matches, stat_types, strict=True)
@@ -304,14 +399,20 @@ def _evaluate_non_five_star_high_level(
             slot = _TYPE_TO_SLOT.get(st, "")
             if not only_flags_by_type.get(slot, False):
                 continue
-            if slot not in type_has_match:
-                type_has_match[slot] = False
-                type_matched_indexes[slot] = []
+            per_type_entries.setdefault(slot, []).append(m)
             if m:
-                type_has_match[slot] = True
-                type_matched_indexes[slot].append(i)
+                type_matched_indexes.setdefault(slot, []).append(i)
 
-        eval_matches = list(type_has_match.values())
+        # 勾选但整行缺失的类型补空集合：下面按"非空且（任一/全部）达标"汇总，
+        # 空集合即不达标，避免缺失类型从判定集合里消失（等于被放宽掉）
+        for slot, checked in only_flags_by_type.items():
+            if checked:
+                per_type_entries.setdefault(slot, [])
+
+        eval_matches = [
+            bool(entries) and (all(entries) if only_require_all else any(entries))
+            for entries in per_type_entries.values()
+        ]
         matched_indexes = [
             idx
             for indexes in type_matched_indexes.values()
@@ -326,6 +427,11 @@ def _evaluate_non_five_star_high_level(
             matched_indexes = (
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
+
+    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
+    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""
