@@ -742,6 +742,58 @@ def test_sum_mode_treats_missing_level_as_level_one(
     assert failed.quality == EssenceQuality.TRASH
 
 
+def test_sum_mode_ignores_rows_without_recognized_stat(
+    mock_static_game_data, default_settings
+):
+    """属性未识别的行不计入整体水平：等级读数再高也不参与（与仅/和/或 一致）。"""
+    setting = _enable_sum_mode(default_settings, SumMode.LEVEL)
+    # 第三行等级 6 但属性未识别，若被计入会到 10；只算已识别的两行是 4 < 6
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [2, 2, 6],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+def test_sum_mode_weighted_ignores_rows_without_recognized_stat(
+    mock_static_game_data, default_settings
+):
+    """概率和值折算：类型不明的行不能按 12 档表计分（否则 6 级 = 72.04 会高估）。"""
+    setting = _enable_sum_mode(default_settings, SumMode.WEIGHTED)
+    # +2/+2 已识别 = 3.33；第三行等级 6 若按 12 档表计分会到 75.38 直接过阈值 12
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [2, 2, 6],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_grease_ignores_rows_without_recognized_stat(
+    mock_static_game_data, default_settings
+):
+    """冷却脂消耗折算：类型不明的行不能按 12 档表计分（否则 6 级 = 910 会高估）。"""
+    setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    # +2/+2 已识别 = 60；第三行等级 6 若按 12 档表计分会到 970 直接过阈值 180
+    essence = _make_essence(
+        ["A", "B", None],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+        [2, 2, 6],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+
+
 def test_non_five_star_sum_mode_uses_own_settings(
     mock_static_game_data, default_settings
 ):

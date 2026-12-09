@@ -172,12 +172,21 @@ def _sum_high_level_total(
 ) -> float:
     """按折算方式计算三个词条的整体水平。
 
-    等级相加只累加已识别的等级；概率和值 / 冷却脂消耗把未识别的等级按 1 级
-    （贡献 0）计入，与落盘时把 None 视作 1 级的口径一致。
+    只累加属性也识别出来的词条：属性未识别（stat_type 为 None）时，等级读数
+    再高也无法确认是哪一档词条，与「仅」「和」「或」一致按不达标处理；概率
+    和值 / 冷却脂消耗还依赖类型选档位表（技能上限 +3），类型不明会让未知行
+    按 12 档表计分从而高估整体水平。
+
+    属性已识别但等级读数缺失时，按 1 级（贡献 0）计入，与落盘时把 None 视作
+    1 级的口径一致。
     """
+    recognized_levels = [
+        None if stat_type is None else level
+        for level, stat_type in zip(levels, stat_types, strict=True)
+    ]
     if sum_mode == SumMode.LEVEL:
-        return float(sum(level for level in levels if level is not None))
-    normalized = tuple(1 if level is None else level for level in levels)
+        return float(sum(level for level in recognized_levels if level is not None))
+    normalized = tuple(1 if level is None else level for level in recognized_levels)
     if sum_mode == SumMode.GREASE:
         return _grease_sum(normalized, stat_types)
     return _weighted_sum(normalized, stat_types)
