@@ -222,10 +222,18 @@ class UserSetting(BaseModel):
     """三项相加模式下，三个词条等级之和的阈值（3~15）。"""
     high_level_treasure_sum_mode: SumMode = SumMode.LEVEL
     """「三项相加」的折算方式：等级相加 / 概率和值 / 冷却脂消耗。"""
-    high_level_treasure_sum_weighted_threshold: int = Field(default=12, ge=1, le=200)
-    """概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，与等级和默认 6 同档）。"""
-    high_level_treasure_sum_grease_threshold: int = Field(default=180, ge=1, le=2400)
-    """冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，与等级和默认 6 同档）。"""
+    high_level_treasure_sum_weighted_threshold: int = Field(default=12, ge=0, le=177)
+    """概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，与等级和默认 6 同档）。
+
+    上限 177 是三项可达的最高分（+6/+6/+3 ≈ 177.07），设得更高则永远达不到，
+    会让该模式下所有基质都判为养成材料；下限 0 对应三项全为 +1 的 0 分。
+    """
+    high_level_treasure_sum_grease_threshold: int = Field(default=180, ge=0, le=2240)
+    """冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，与等级和默认 6 同档）。
+
+    上限 2240 是三项可达的最高消耗（+6/+6/+3 = 910+910+420）；下限 0 对应三项
+    全为 +1 的 0 分。
+    """
     high_level_treasure_only_check_attribute: bool = True
     """仅模式下是否检查基础属性槽位"""
     high_level_treasure_only_check_secondary: bool = True
@@ -255,13 +263,13 @@ class UserSetting(BaseModel):
     non_five_star_high_level_sum_mode: SumMode = SumMode.LEVEL
     """非无瑕基质「三项相加」的折算方式。"""
     non_five_star_high_level_sum_weighted_threshold: int = Field(
-        default=12, ge=1, le=200
+        default=12, ge=0, le=177
     )
-    """非无瑕基质概率和值模式下的阈值（默认 12 ≈ +2/+2/+2）。"""
+    """非无瑕基质概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，上限 177）。"""
     non_five_star_high_level_sum_grease_threshold: int = Field(
-        default=180, ge=1, le=2400
+        default=180, ge=0, le=2240
     )
-    """非无瑕基质冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2）。"""
+    """非无瑕基质冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，上限 2240）。"""
     non_five_star_high_level_only_check_attribute: bool = True
     """非无瑕基质仅模式下是否检查基础属性槽位"""
     non_five_star_high_level_only_check_secondary: bool = True

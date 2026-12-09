@@ -629,6 +629,80 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.high_level_treasure_sum_threshold == 9
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("high_level_treasure_sum_weighted_threshold", 178),
+        ("high_level_treasure_sum_grease_threshold", 2241),
+        ("non_five_star_high_level_sum_weighted_threshold", 178),
+        ("non_five_star_high_level_sum_grease_threshold", 2241),
+        ("high_level_treasure_sum_weighted_threshold", -1),
+        ("high_level_treasure_sum_grease_threshold", -1),
+    ],
+)
+def test_sum_threshold_rejects_unattainable_values(field, value):
+    """相加阈值只接受可达区间：越界值会让该模式静默失效（永远非宝藏）。"""
+    with pytest.raises(ValidationError):
+        UserSetting(**{field: value})
+
+
+def test_sum_threshold_accepts_full_attainable_range():
+    """0 分（三项全 +1）与三项最高分（概率 177、冷却脂 2240）都必须可选。"""
+    setting = UserSetting(
+        high_level_treasure_sum_weighted_threshold=0,
+        high_level_treasure_sum_grease_threshold=0,
+        non_five_star_high_level_sum_weighted_threshold=0,
+        non_five_star_high_level_sum_grease_threshold=0,
+    )
+    assert setting.high_level_treasure_sum_weighted_threshold == 0
+    assert setting.high_level_treasure_sum_grease_threshold == 0
+
+    upper = UserSetting(
+        high_level_treasure_sum_weighted_threshold=177,
+        high_level_treasure_sum_grease_threshold=2240,
+        non_five_star_high_level_sum_weighted_threshold=177,
+        non_five_star_high_level_sum_grease_threshold=2240,
+    )
+    assert upper.high_level_treasure_sum_weighted_threshold == 177
+    assert upper.high_level_treasure_sum_grease_threshold == 2240
+
+
+def test_sum_threshold_upper_bounds_match_attainable_max():
+    """上限必须正好等于折算表能算出的最高分，避免两份数字各自漂移。
+
+    折算表在 `core/scanner/evaluate.py`，阈值上限在 schema 里用字面量声明；
+    这条测试把两者钉在一起：上限既不能高于最高分（否则该模式静默失效），
+    也不能低于最高分（否则用户无法表达「只要满分」）。
+    """
+    from endfield_essence_recognizer.core.scanner.evaluate import (
+        _grease_sum,
+        _weighted_sum,
+    )
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    full_types = [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
+    best_levels = (6, 6, 3)  # 两个 +6 词条 + 技能上限 +3
+
+    def upper_bound(field_name: str) -> int:
+        metadata = UserSetting.model_fields[field_name].metadata
+        bounds = [item.le for item in metadata if hasattr(item, "le")]
+        assert bounds, f"{field_name} 没有上限约束"
+        return bounds[0]
+
+    assert upper_bound("high_level_treasure_sum_weighted_threshold") == int(
+        _weighted_sum(best_levels, full_types)
+    )
+    assert upper_bound("high_level_treasure_sum_grease_threshold") == int(
+        _grease_sum(best_levels, full_types)
+    )
+    assert upper_bound("non_five_star_high_level_sum_weighted_threshold") == int(
+        _weighted_sum(best_levels, full_types)
+    )
+    assert upper_bound("non_five_star_high_level_sum_grease_threshold") == int(
+        _grease_sum(best_levels, full_types)
+    )
+
+
 @pytest.mark.parametrize("from_version", range(2, UserSetting._VERSION))
 def test_migration_preserves_existing_settings(from_version):
     """从任意旧版本迁移到当前版本，既有设置都不应被迁移逻辑覆盖。

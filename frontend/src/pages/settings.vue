@@ -252,8 +252,8 @@
                   density="compact"
                   hide-details
                   label="三项概率和值 ≥"
-                  :max="200"
-                  :min="1"
+                  :max="177"
+                  :min="0"
                   style="max-width: 220px"
                   type="number"
                   variant="outlined"
@@ -264,8 +264,8 @@
                   density="compact"
                   hide-details
                   label="三项冷却脂消耗 ≥"
-                  :max="2400"
-                  :min="1"
+                  :max="2240"
+                  :min="0"
                   style="max-width: 220px"
                   type="number"
                   variant="outlined"
@@ -652,8 +652,8 @@
                           density="compact"
                           hide-details
                           label="三项概率和值 ≥"
-                          :max="200"
-                          :min="1"
+                          :max="177"
+                          :min="0"
                           style="max-width: 220px"
                           type="number"
                           variant="outlined"
@@ -664,8 +664,8 @@
                           density="compact"
                           hide-details
                           label="三项冷却脂消耗 ≥"
-                          :max="2400"
-                          :min="1"
+                          :max="2240"
+                          :min="0"
                           style="max-width: 220px"
                           type="number"
                           variant="outlined"
