@@ -29,6 +29,7 @@
           <template #activator="{ props }">
             <v-btn
               v-bind="props"
+              :disabled="!soundSettingLoaded || soundTogglePending"
               :icon="soundEnabled ? 'mdi-volume-high' : 'mdi-volume-off'"
               @click="toggleSoundEnabled"
             />
@@ -71,6 +72,8 @@ const toast = useToast()
 
 const drawer = ref<boolean | null>(null)
 const soundEnabled = ref(true)
+const soundSettingLoaded = ref(false)
+const soundTogglePending = ref(false)
 
 async function fetchSoundEnabled() {
   try {
@@ -80,11 +83,16 @@ async function fetchSoundEnabled() {
     soundEnabled.value = result.sound_enabled !== false
   } catch (error) {
     console.error('Failed to fetch sound setting:', error)
+  } finally {
+    soundSettingLoaded.value = true
   }
 }
 
 async function toggleSoundEnabled() {
+  if (!soundSettingLoaded.value || soundTogglePending.value) return
   const next = !soundEnabled.value
+  soundEnabled.value = next
+  soundTogglePending.value = true
   try {
     const response = await fetch('/api/audio/sound_enabled', {
       method: 'POST',
@@ -99,7 +107,10 @@ async function toggleSoundEnabled() {
     const result = await response.json()
     soundEnabled.value = result.sound_enabled !== false
   } catch (error: unknown) {
+    soundEnabled.value = !next
     toast.reportError('切换提示音', error)
+  } finally {
+    soundTogglePending.value = false
   }
 }
 
