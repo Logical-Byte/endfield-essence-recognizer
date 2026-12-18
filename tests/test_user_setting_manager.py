@@ -168,6 +168,25 @@ def test_save_user_setting_keeps_previous_file_on_write_failure(
     assert list(settings_file.parent.glob(f".{settings_file.name}.*.tmp")) == []
 
 
+def test_update_sound_enabled_persists(manager, settings_file):
+    """只更新总开关并写盘，不影响其他配置。"""
+    assert manager.update_sound_enabled(False) is True
+    data = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert data["sound_enabled"] is False
+    assert manager.get_user_setting().sound_enabled is False
+
+
+def test_update_sound_enabled_rolls_back_on_write_failure(manager, monkeypatch):
+    """写盘失败时返回 False，并回滚内存中的开关值。"""
+    monkeypatch.setattr(
+        "endfield_essence_recognizer.services.user_setting_manager."
+        "_save_user_setting_to_file",
+        lambda _model, _path: False,
+    )
+    assert manager.update_sound_enabled(False) is False
+    assert manager.get_user_setting().sound_enabled is True
+
+
 def test_update_from_dict(manager, settings_file):
     """测试 update_from_dict 更新配置并保存到磁盘。"""
     manager.update_from_dict({"trash_weapon_ids": ["dict_update"]})
@@ -368,6 +387,14 @@ def test_user_setting_schema_stability():
         "fix_page_flip_overscroll",
         "skip_locked_essence",
         "skip_deprecated_essence",
+        "sound_enabled",
+        "sound_volume",
+        "start_sound_enabled",
+        "stop_sound_enabled",
+        "complete_sound_enabled",
+        "start_sound",
+        "stop_sound",
+        "complete_sound",
         "window_size_mode",
         "window_width",
         "window_height",
@@ -390,9 +417,10 @@ def test_user_setting_schema_stability():
         f"新增字段: {actual_fields - expected_fields}\n"
         f"删除字段: {expected_fields - actual_fields}\n"
         f"请执行以下步骤：\n"
-        f"1. 更新 UserSetting._VERSION\n"
-        f"2. 在 migrate_from_old_version() 添加迁移逻辑\n"
-        f"3. 添加对应的迁移测试\n"
+        f"1. 查已有提交，确认本轮未发布 release 是否已经升级过 schema 版本\n"
+        f"2. 尚未升级：递增 UserSetting._VERSION 并新增迁移；已升级：把新字段默认值\n"
+        f"   补进本轮已有的迁移函数，不要重复递增版本号\n"
+        f"3. 迁移测试覆盖新增字段的默认值\n"
         f"4. 更新此测试的 expected_fields"
     )
 
@@ -603,6 +631,16 @@ def test_migration_sets_all_required_fields():
     assert migrated.non_five_star_high_level_sum_weighted_threshold == 12
     assert migrated.non_five_star_high_level_sum_grease_threshold == 180
 
+    # 同属 v11→v12 的提示音字段（默认开启、沿用原开始/停止音效）
+    assert migrated.sound_enabled is True
+    assert migrated.sound_volume == 100
+    assert migrated.start_sound_enabled is True
+    assert migrated.stop_sound_enabled is True
+    assert migrated.complete_sound_enabled is True
+    assert migrated.start_sound == "enable"
+    assert migrated.stop_sound == "disable"
+    assert migrated.complete_sound == "audio1"
+
 
 def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     """v11 → v12：严格开关默认关闭、相加方式默认按等级相加，既有设置不受影响。"""
@@ -623,6 +661,11 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.high_level_treasure_sum_weighted_threshold == 12
     assert migrated.high_level_treasure_sum_grease_threshold == 180
     assert migrated.non_five_star_high_level_sum_mode == "level"
+    assert migrated.sound_enabled is True
+    assert migrated.sound_volume == 100
+    assert migrated.start_sound == "enable"
+    assert migrated.stop_sound == "disable"
+    assert migrated.complete_sound == "audio1"
     # 既有设置原样保留
     assert migrated.high_level_treasure_match_mode == "only"
     assert migrated.high_level_treasure_only_check_skill is False

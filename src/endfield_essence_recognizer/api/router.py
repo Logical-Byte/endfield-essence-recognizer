@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from .routes import (
+    audio,
     config,
     custom_alluviums,
     matrix_export,
@@ -14,6 +15,7 @@ from .routes import (
 from .websockets import events, logs, update_progress
 
 api_router = APIRouter(prefix="/api")
+api_router.include_router(audio.router)
 api_router.include_router(config.router)
 api_router.include_router(custom_alluviums.router)
 api_router.include_router(matrix_export.router)

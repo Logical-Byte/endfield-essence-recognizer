@@ -25,6 +25,16 @@
       <template #append>
         <profile-selector />
         <v-btn icon="mdi-update" @click="checkForUpdates(true)" />
+        <v-tooltip location="bottom" :text="soundEnabled ? '关闭提示音' : '开启提示音'">
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              :disabled="!soundSettingLoaded || soundTogglePending"
+              :icon="soundEnabled ? 'mdi-volume-high' : 'mdi-volume-off'"
+              @click="toggleSoundEnabled"
+            />
+          </template>
+        </v-tooltip>
         <v-btn icon="mdi-theme-light-dark" @click="theme.toggle()" />
       </template>
     </v-app-bar>
@@ -51,12 +61,20 @@ import ToastHost from '@/components/ToastHost.vue'
 import UpdateDialogs from '@/components/UpdateDialogs.vue'
 import { useLogs } from '@/composables/useLogs'
 import { useProfilesEvents } from '@/composables/useProfilesEvents'
+import { useSoundSettings } from '@/composables/useSoundSettings'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
 import { useStaticData } from '@/utils/gameData/staticData'
 
 const route = useRoute()
 const router = useRouter()
 const theme = useTheme()
+const {
+  soundEnabled,
+  soundSettingLoaded,
+  soundTogglePending,
+  fetchSoundEnabled,
+  toggleSoundEnabled,
+} = useSoundSettings()
 
 const drawer = ref<boolean | null>(null)
 
@@ -108,6 +126,7 @@ function scheduleStartupUpdateCheck() {
 onMounted(() => {
   // 初始化游戏数据
   void fetchStaticData()
+  void fetchSoundEnabled()
   // 初始检查更新放到后台空闲时执行，手动点击更新按钮仍然会立即检查。
   scheduleStartupUpdateCheck()
 })
