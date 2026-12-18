@@ -244,10 +244,10 @@ def test_all_mode_treasure_when_three_types_present(
 
 
 def test_all_mode_requires_three_stat_types(mock_static_game_data, default_settings):
-    """「和」模式：同一类型重复出现（技能词条缺失）不能判为宝藏。
+    """「和」模式：同类型重复导致类型不齐时不能判为宝藏。
 
-    无瑕基质固定有基础/附加/技能三个词条，缺词条表现为某个类型空缺、另一个
-    类型被重复识别；只校验"每个位置 ≥ 阈值"会把这种基质误判为宝藏。
+    未使用预刻券时同类型多词条可能是正常情况，但「和」仍要求三个语义类型
+    齐备；只校验"每个位置 ≥ 阈值"会把这种基质误判为宝藏。
     """
     setting = _enable_all_mode(default_settings)
     essence = _make_essence(
@@ -336,7 +336,7 @@ def test_only_mode_subset_selection_requires_each_checked_type(
 def test_only_mode_high_purity_single_checked_type_treasure(
     mock_static_game_data, default_settings
 ):
-    """高纯基质只有两条词条：只勾选存在的附加（+3）→ 宝藏。
+    """高纯基质只识别到一条附加词条：只勾选存在的附加（+3）→ 宝藏。
 
     「勾选即要求存在」不要求凑够三类，勾选的那一项存在且达标即可。
     """
