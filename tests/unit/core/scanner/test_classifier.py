@@ -932,6 +932,31 @@ def test_sum_mode_zero_threshold_rejects_missing_levels(
 
 
 @pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_sum_mode_zero_threshold_rejects_partial_recognition(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """阈值 0 只接受三行都识别出的全 +1，部分识别不能当宝藏。"""
+    setting = _enable_sum_mode(default_settings, sum_mode)
+    if sum_mode == SumMode.WEIGHTED:
+        setting.high_level_treasure_sum_weighted_threshold = 0
+    else:
+        setting.high_level_treasure_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(
+            ["A", None, None],
+            [StatType.ATTRIBUTE, None, None],
+            [1, None, None],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
 def test_sum_mode_zero_threshold_accepts_all_level_one(
     mock_static_game_data, default_settings, sum_mode
 ):
@@ -997,6 +1022,36 @@ def test_non_five_star_sum_mode_zero_threshold_rejects_unrecognized(
             [None, None, None],
             [None, None, None],
             [None, None, None],
+            rarity=RarityLabel.FOUR,
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_non_five_star_sum_mode_zero_threshold_rejects_partial_recognition(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """非无瑕路径的阈值 0 同样拒绝部分识别。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
+    setting.non_five_star_high_level_sum_mode = sum_mode
+    if sum_mode == SumMode.WEIGHTED:
+        setting.non_five_star_high_level_sum_weighted_threshold = 0
+    else:
+        setting.non_five_star_high_level_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(
+            ["A", None, None],
+            [StatType.ATTRIBUTE, None, None],
+            [1, None, None],
             rarity=RarityLabel.FOUR,
         ),
         setting,

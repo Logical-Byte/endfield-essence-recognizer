@@ -218,13 +218,18 @@ def _evaluate_high_level_treasure(
         ]
         if not present_indexes:
             return False, ""
-        total = _sum_high_level_total(levels, stat_types, sum_mode)
-        if total < _resolve_sum_threshold(
+        sum_threshold = _resolve_sum_threshold(
             sum_mode,
             setting.high_level_treasure_sum_threshold,
             setting.high_level_treasure_sum_weighted_threshold,
             setting.high_level_treasure_sum_grease_threshold,
-        ):
+        )
+        # 阈值 0 时部分识别也会因缺失行计 0 而得到合计 0；只有三行都完整识别
+        # 才能确认是「三项全 +1」的预期结果，不能把部分扫描当宝藏。
+        if sum_threshold == 0 and len(present_indexes) < len(STAT_SLOTS):
+            return False, ""
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < sum_threshold:
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes
@@ -371,13 +376,17 @@ def _evaluate_non_five_star_high_level(
         ]
         if not present_indexes:
             return False, ""
-        total = _sum_high_level_total(levels, stat_types, sum_mode)
-        if total < _resolve_sum_threshold(
+        sum_threshold = _resolve_sum_threshold(
             sum_mode,
             sum_level_threshold,
             sum_weighted_threshold,
             sum_grease_threshold,
-        ):
+        )
+        # 与无瑕路径一致：阈值 0 只接受三行都完整识别出的「三项全 +1」结果。
+        if sum_threshold == 0 and len(present_indexes) < len(STAT_SLOTS):
+            return False, ""
+        total = _sum_high_level_total(levels, stat_types, sum_mode)
+        if total < sum_threshold:
             return False, ""
         return True, _format_high_level_info(
             static_game_data, stats, levels, present_indexes
