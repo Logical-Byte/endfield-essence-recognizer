@@ -290,26 +290,17 @@ def test_scanner_service_play_start_failure_does_not_block_scan():
 def test_scanner_service_stop_after_completion_claim_does_not_play_stop():
     """完成音已被线程认领后，再调 stop_scan 不应播放停止音。"""
     audio_service = MagicMock()
-    complete_started = threading.Event()
-    complete_finished = threading.Event()
-    release_complete = threading.Event()
-
-    def fake_play_complete():
-        complete_started.set()
-        release_complete.wait()
-        complete_finished.set()
-
-    audio_service.play_complete.side_effect = fake_play_complete
+    complete_called = threading.Event()
+    audio_service.play_complete.side_effect = lambda: complete_called.set()
     service = ScannerService(audio_service=audio_service)
     scanner = MagicMock(spec=ScannerEngine)
     scanner.execute.side_effect = lambda stop_event: None
 
     service.start_scan(scanner_factory=lambda: scanner)
-    assert complete_started.wait(timeout=1.0)
+    assert complete_called.wait(timeout=1.0)
+    _wait_until_not_running(service)
     service.stop_scan()
     audio_service.play_stop.assert_not_called()
-    release_complete.set()
-    assert complete_finished.wait(timeout=1.0)
 
 
 def test_scanner_service_single_recognition_does_not_play_complete():

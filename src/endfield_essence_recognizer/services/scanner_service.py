@@ -142,13 +142,14 @@ class ScannerService:
                             self._thread = None
                             self._current_engine = None
                         self._stopping = False
-                    # 只有基质扫描自然跑完才播放完成音；手动停止由 stop_scan
-                    # 播放停止音，异常退出也不播放，避免两个提示音连续打架。
-                    if should_play_complete and self._audio_service:
-                        try:
-                            self._audio_service.play_complete()
-                        except Exception:
-                            logger.opt(exception=True).error("播放完成提示音失败")
+                        # 只有基质扫描自然跑完才播放完成音；手动停止由 stop_scan
+                        # 播放停止音，异常退出也不播放，避免两个提示音连续打架。
+                        # 在同一把锁内启动完成音，避免新任务的开始音被旧完成音覆盖。
+                        if should_play_complete and self._audio_service:
+                            try:
+                                self._audio_service.play_complete()
+                            except Exception:
+                                logger.opt(exception=True).error("播放完成提示音失败")
 
             self._thread = threading.Thread(
                 target=wrapped_execute,
