@@ -7,17 +7,6 @@
           {{ isScanning ? '停止扫描基质' : '开始扫描基质' }}
         </v-btn>
         <v-spacer />
-        <v-tooltip location="bottom" :text="soundEnabled ? '关闭提示音' : '开启提示音'">
-          <template #activator="{ props }">
-            <v-btn
-              v-bind="props"
-              :color="soundEnabled ? 'primary' : 'grey'"
-              :icon="soundEnabled ? 'mdi-volume-high' : 'mdi-volume-off'"
-              variant="tonal"
-              @click="toggleSoundEnabled"
-            />
-          </template>
-        </v-tooltip>
         <v-btn
           color="info"
           prepend-icon="mdi-comment-question-outline"
@@ -198,7 +187,6 @@ import { useWeaponStats } from '@/composables/useWeaponStats'
 import { QQ_FEEDBACK_GROUPS } from '@/utils/feedbackGroups'
 
 const autoScroll = ref(true)
-const soundEnabled = ref(true)
 const { isScanning } = useScanningStatus()
 const { activeProfileName, clearProfileData, treasureMatrix, updateTreasureMatrix } = useProfiles()
 const { fetchCustomStats } = useCustomStats()
@@ -267,37 +255,6 @@ function toggleScanning() {
   fetch('/api/start_scanning', { method: 'POST' })
 }
 
-async function fetchSoundEnabled() {
-  try {
-    const response = await fetch('/api/config')
-    if (!response.ok) return
-    const result = await response.json()
-    soundEnabled.value = result.sound_enabled !== false
-  } catch (error) {
-    console.error('Failed to fetch sound setting:', error)
-  }
-}
-
-async function toggleSoundEnabled() {
-  const next = !soundEnabled.value
-  try {
-    const response = await fetch('/api/audio/sound_enabled', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ enabled: next }),
-    })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    const result = await response.json()
-    soundEnabled.value = result.sound_enabled !== false
-  } catch (error: unknown) {
-    toast.reportError('切换提示音', error)
-  }
-}
-
 function openLogsFolder() {
   fetch('/api/open_logs_folder', { method: 'POST' })
 }
@@ -326,7 +283,6 @@ watch(() => logs.value.at(-1)?.id, scheduleScrollToBottom)
 
 // 初始滚动到底部
 onMounted(() => {
-  void fetchSoundEnabled()
   nextTick(() => {
     // 卡片是 v-card 组件，ref 绑定的不是 DOM 元素，所以按 id 取一次并缓存
     logCardElement = document.querySelector('#log-card')

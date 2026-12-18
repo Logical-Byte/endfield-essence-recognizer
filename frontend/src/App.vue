@@ -25,6 +25,15 @@
       <template #append>
         <profile-selector />
         <v-btn icon="mdi-update" @click="checkForUpdates(true)" />
+        <v-tooltip location="bottom" :text="soundEnabled ? '关闭提示音' : '开启提示音'">
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              :icon="soundEnabled ? 'mdi-volume-high' : 'mdi-volume-off'"
+              @click="toggleSoundEnabled"
+            />
+          </template>
+        </v-tooltip>
         <v-btn icon="mdi-theme-light-dark" @click="theme.toggle()" />
       </template>
     </v-app-bar>
@@ -51,14 +60,48 @@ import ToastHost from '@/components/ToastHost.vue'
 import UpdateDialogs from '@/components/UpdateDialogs.vue'
 import { useLogs } from '@/composables/useLogs'
 import { useProfilesEvents } from '@/composables/useProfilesEvents'
+import { useToast } from '@/composables/useToast'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
 import { useStaticData } from '@/utils/gameData/staticData'
 
 const route = useRoute()
 const router = useRouter()
 const theme = useTheme()
+const toast = useToast()
 
 const drawer = ref<boolean | null>(null)
+const soundEnabled = ref(true)
+
+async function fetchSoundEnabled() {
+  try {
+    const response = await fetch('/api/config')
+    if (!response.ok) return
+    const result = await response.json()
+    soundEnabled.value = result.sound_enabled !== false
+  } catch (error) {
+    console.error('Failed to fetch sound setting:', error)
+  }
+}
+
+async function toggleSoundEnabled() {
+  const next = !soundEnabled.value
+  try {
+    const response = await fetch('/api/audio/sound_enabled', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ enabled: next }),
+    })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    const result = await response.json()
+    soundEnabled.value = result.sound_enabled !== false
+  } catch (error: unknown) {
+    toast.reportError('切换提示音', error)
+  }
+}
 
 /** 从路由元信息中提取导航图标（meta 中的值类型未知，需先收窄） */
 function getRouteIcon(routeItem: RouteRecordRaw): string {
@@ -108,6 +151,7 @@ function scheduleStartupUpdateCheck() {
 onMounted(() => {
   // 初始化游戏数据
   void fetchStaticData()
+  void fetchSoundEnabled()
   // 初始检查更新放到后台空闲时执行，手动点击更新按钮仍然会立即检查。
   scheduleStartupUpdateCheck()
 })
