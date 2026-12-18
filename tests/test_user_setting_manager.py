@@ -168,6 +168,25 @@ def test_save_user_setting_keeps_previous_file_on_write_failure(
     assert list(settings_file.parent.glob(f".{settings_file.name}.*.tmp")) == []
 
 
+def test_update_sound_enabled_persists(manager, settings_file):
+    """只更新总开关并写盘，不影响其他配置。"""
+    assert manager.update_sound_enabled(False) is True
+    data = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert data["sound_enabled"] is False
+    assert manager.get_user_setting().sound_enabled is False
+
+
+def test_update_sound_enabled_rolls_back_on_write_failure(manager, monkeypatch):
+    """写盘失败时返回 False，并回滚内存中的开关值。"""
+    monkeypatch.setattr(
+        "endfield_essence_recognizer.services.user_setting_manager."
+        "_save_user_setting_to_file",
+        lambda _model, _path: False,
+    )
+    assert manager.update_sound_enabled(False) is False
+    assert manager.get_user_setting().sound_enabled is True
+
+
 def test_update_from_dict(manager, settings_file):
     """测试 update_from_dict 更新配置并保存到磁盘。"""
     manager.update_from_dict({"trash_weapon_ids": ["dict_update"]})

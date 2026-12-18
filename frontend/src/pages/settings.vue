@@ -1736,6 +1736,9 @@ async function chooseCustomSound(event: SoundEvent) {
       throw new Error(`HTTP ${response.status}`)
     }
     const result = await response.json()
+    if (result.message) {
+      useToast().warning(result.message)
+    }
     if (typeof result.path !== 'string' || !result.path) return
     applyCustomSound(event, result.path)
   } catch (error: unknown) {

@@ -1,3 +1,5 @@
+import wave
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,7 +10,10 @@ from endfield_essence_recognizer.dependencies import (
     get_user_setting_manager_dep,
 )
 from endfield_essence_recognizer.server import app
-from endfield_essence_recognizer.services.audio_service import SoundEvent
+from endfield_essence_recognizer.services.audio_service import (
+    BUILTIN_SOUND_IDS,
+    SoundEvent,
+)
 
 
 @pytest.fixture
@@ -20,7 +25,20 @@ def mock_audio_service():
 
 @pytest.fixture
 def mock_setting_manager():
-    return MagicMock()
+    manager = MagicMock()
+    manager.update_sound_enabled.return_value = True
+    return manager
+
+
+@pytest.fixture
+def valid_wav(tmp_path: Path) -> Path:
+    path = tmp_path / "custom.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 16)
+    return path
 
 
 @pytest.fixture
@@ -38,7 +56,7 @@ def test_builtin_sound_ids(client):
     response = client.get("/api/audio/builtin")
     assert response.status_code == 200
     ids = response.json()["ids"]
-    assert {"enable", "disable", "audio1", "audio6"} <= set(ids)
+    assert set(ids) == set(BUILTIN_SOUND_IDS)
 
 
 def test_preview_sound(client, mock_audio_service):
@@ -60,18 +78,53 @@ def test_preview_reports_muted(client, mock_audio_service):
     assert response.json()["message"] == "提示音总开关已关闭"
 
 
-def test_set_sound_enabled(client, mock_setting_manager):
+def test_set_sound_enabled(client, mock_setting_manager, mock_audio_service):
     response = client.post("/api/audio/sound_enabled", json={"enabled": False})
     assert response.status_code == 200
     assert response.json() == {"sound_enabled": False}
     mock_setting_manager.update_sound_enabled.assert_called_once_with(False)
+    mock_audio_service.stop.assert_called_once()
 
 
-def test_select_sound_file(client):
+def test_set_sound_enabled_reports_save_failure(
+    client, mock_setting_manager, mock_audio_service
+):
+    mock_setting_manager.update_sound_enabled.return_value = False
+    response = client.post("/api/audio/sound_enabled", json={"enabled": False})
+    assert response.status_code == 500
+    assert response.json()["detail"] == "保存提示音设置失败"
+    mock_audio_service.stop.assert_not_called()
+
+
+def test_select_sound_file(client, valid_wav):
     with patch(
         "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
-        return_value=r"C:\sounds\custom.wav",
+        return_value=str(valid_wav),
     ):
         response = client.post("/api/audio/select_file")
     assert response.status_code == 200
-    assert response.json() == {"path": r"C:\sounds\custom.wav"}
+    assert response.json() == {"path": str(valid_wav), "message": ""}
+
+
+def test_select_sound_file_rejects_non_wav_content(client, tmp_path):
+    invalid = tmp_path / "invalid.wav"
+    invalid.write_text("not a wav file", encoding="utf-8")
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=str(invalid),
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["path"] is None
+    assert "WAV" in body["message"]
+
+
+def test_select_sound_file_cancelled(client):
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=None,
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    assert response.json() == {"path": None, "message": ""}

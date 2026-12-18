@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from endfield_essence_recognizer.dependencies import (
@@ -16,6 +17,7 @@ from endfield_essence_recognizer.services.audio_service import (
     BUILTIN_SOUND_IDS,
     AudioService,
     SoundEvent,
+    validate_wav_file,
 )
 from endfield_essence_recognizer.utils.log import logger
 
@@ -111,14 +113,23 @@ async def preview_sound(
 async def select_sound_file() -> dict[str, str | None]:
     """打开本地文件选择框，返回用户选中的 WAV 路径。"""
     path = await asyncio.to_thread(_pick_wav_file)
-    return {"path": path}
+    if path is None:
+        return {"path": None, "message": ""}
+    error = validate_wav_file(Path(path))
+    if error is not None:
+        return {"path": None, "message": error}
+    return {"path": path, "message": ""}
 
 
 @router.post("/sound_enabled")
 async def set_sound_enabled(
     request: UpdateSoundEnabledRequest,
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
+    audio_service: AudioService = Depends(get_audio_service),
 ) -> dict[str, bool]:
     """只更新提示音总开关，供主界面喇叭按钮使用。"""
-    user_setting_manager.update_sound_enabled(request.enabled)
+    if not user_setting_manager.update_sound_enabled(request.enabled):
+        raise HTTPException(status_code=500, detail="保存提示音设置失败")
+    if not request.enabled:
+        audio_service.stop()
     return {"sound_enabled": request.enabled}

@@ -191,9 +191,12 @@ class UserSettingManager:
         # Save default settings to disk
         self.save_user_setting(target_path)
 
-    def save_user_setting(self, path: Path | None = None) -> None:
+    def save_user_setting(self, path: Path | None = None) -> bool:
         """
         Save the current in-memory UserSetting to disk.
+
+        Returns:
+            写盘是否成功。
         """
         target_path = path or self._user_setting_file
         with self._lock:
@@ -202,9 +205,10 @@ class UserSettingManager:
             logger.error(
                 "Failed to save user setting to file: {}", target_path.resolve()
             )
-            return
+            return False
         # 内存配置已经与磁盘一致，此后允许窗口尺寸等后台写入落盘
         self._loaded = True
+        return True
 
     def remember_window_size(self, width: int, height: int) -> None:
         """记录窗口尺寸，供「记住上次关闭时的大小」模式在下次启动时恢复。
@@ -247,13 +251,21 @@ class UserSettingManager:
             self.ensure_custom_stat_ids()
             self.save_user_setting()
 
-    def update_sound_enabled(self, enabled: bool) -> None:
-        """只修改并保存提示音总开关，避免整份配置回写覆盖其他设置。"""
+    def update_sound_enabled(self, enabled: bool) -> bool:
+        """只修改并保存提示音总开关，避免整份配置回写覆盖其他设置。
+
+        Returns:
+            写盘是否成功；失败时回滚内存中的开关值。
+        """
         with self._lock:
             if self._user_setting.sound_enabled == enabled:
-                return
+                return True
+            previous = self._user_setting.sound_enabled
             self._user_setting.sound_enabled = enabled
-            self.save_user_setting()
+            if not self.save_user_setting():
+                self._user_setting.sound_enabled = previous
+                return False
+            return True
 
     def update_from_user_setting(self, other: UserSetting) -> None:
         """
