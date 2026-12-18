@@ -64,7 +64,9 @@ def test_audio_service_profile_files_exist():
 
 
 @patch(WINSOUND_PATH)
-def test_audio_service_play_start_uses_configured_sound(mock_winsound, profile, tmp_path):
+def test_audio_service_play_start_uses_configured_sound(
+    mock_winsound, profile, tmp_path
+):
     service, _setting = make_service(
         profile, tmp_path, start_sound="audio1", sound_volume=100
     )
@@ -201,7 +203,9 @@ def test_audio_service_preview_rejects_missing_custom_file(
 
 @patch("endfield_essence_recognizer.services.audio_service.logger")
 @patch(WINSOUND_PATH)
-def test_audio_service_play_error_is_logged(mock_winsound, mock_logger, profile, tmp_path):
+def test_audio_service_play_error_is_logged(
+    mock_winsound, mock_logger, profile, tmp_path
+):
     mock_winsound.PlaySound.side_effect = Exception("Audio device error")
     service, _setting = make_service(profile, tmp_path)
     service.play_start()

@@ -26,7 +26,9 @@ def mock_setting_manager():
 @pytest.fixture
 def client(mock_audio_service, mock_setting_manager):
     app.dependency_overrides[get_audio_service] = lambda: mock_audio_service
-    app.dependency_overrides[get_user_setting_manager_dep] = lambda: mock_setting_manager
+    app.dependency_overrides[get_user_setting_manager_dep] = lambda: (
+        mock_setting_manager
+    )
     # 不进入 lifespan：避免在 test_lifespan 之前把全局日志队列绑定到本测试的事件循环。
     yield TestClient(app)
     app.dependency_overrides.clear()

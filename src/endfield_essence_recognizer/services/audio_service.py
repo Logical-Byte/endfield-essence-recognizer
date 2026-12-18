@@ -190,9 +190,7 @@ class AudioService:
         """播放基质扫描自然完成提示音。"""
         self._play_event(SoundEvent.COMPLETE)
 
-    def preview(
-        self, event: SoundEvent, sound: str | None = None
-    ) -> tuple[bool, str]:
+    def preview(self, event: SoundEvent, sound: str | None = None) -> tuple[bool, str]:
         """播放试音，遵循总开关、事件开关与当前音量。
 
         Args:
@@ -296,7 +294,9 @@ class AudioService:
                     _scale_wav_file(source, target, volume)
             return target
         except Exception as e:
-            logger.warning("Failed to scale sound {} to volume {}: {}", source, volume, e)
+            logger.warning(
+                "Failed to scale sound {} to volume {}: {}", source, volume, e
+            )
             return None
 
 
