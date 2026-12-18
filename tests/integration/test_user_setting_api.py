@@ -85,6 +85,24 @@ def test_post_config(client, test_manager, test_settings_file):
     assert file_data["trash_weapon_ids"] == ["new_weapon_from_api"]
 
 
+def test_post_config_roundtrips_sum_threshold_bounds(client):
+    """相加阈值的新范围（0 与重复类型可达上限）保存后应原样读回。"""
+    payload = {
+        "high_level_treasure_sum_threshold": 18,
+        "high_level_treasure_sum_weighted_threshold": 0,
+        "high_level_treasure_sum_grease_threshold": 0,
+        "non_five_star_high_level_sum_threshold": 18,
+        "non_five_star_high_level_sum_weighted_threshold": 216,
+        "non_five_star_high_level_sum_grease_threshold": 2730,
+    }
+
+    response = client.post("/api/config", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    for field_name, expected in payload.items():
+        assert data[field_name] == expected
+
+
 def test_post_config_invalid_data(client):
     """Test the POST /api/config endpoint with invalid data."""
     invalid_config = {"trash_weapon_ids": "not a list"}

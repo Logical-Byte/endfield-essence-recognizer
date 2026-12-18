@@ -70,15 +70,19 @@ class SumMode(StrEnum):
     """
 
     LEVEL = "level"
-    """按等级直接相加（+1~+6 计作 1~6），三项合计 3~15。"""
+    """按等级直接相加（+1~+6 计作 1~6），三项合计 3~18。"""
 
     WEIGHTED = "weighted"
     """按升级难度加权的概率和值（+1=0、+2=1.67、+3=5.83、+4=15.01、
-    +5=35.01、+6=72.04；技能 +2=9.17、+3=32.98），三项合计 0~177。"""
+    +5=35.01、+6=72.04；技能 +2=9.17、+3=32.98），三项合计 0~216。
+    同类型多词条会各自按所属类型计分（非技能词条可到 +6），因此三个
+    非技能词条 +6/+6/+6 是可达最高分，而不是一个技能 +3 的 177。"""
 
     GREASE = "grease"
     """按从 1 级升到该等级所需的冷却脂总量折算（+1=0、+2=30、+3=90、
-    +4=210、+5=460、+6=910；技能 +2=120、+3=420），三项合计 0~2240。"""
+    +4=210、+5=460、+6=910；技能 +2=120、+3=420），三项合计 0~2730。
+    同类型多词条会各自按所属类型计分，三个非技能词条 +6/+6/+6 是
+    可达最高消耗，而不是一个技能 +3 的 2240。"""
 
 
 class SameTypeGroupMode(StrEnum):
@@ -218,20 +222,27 @@ class UserSetting(BaseModel):
     """高等级技能属性词条的等级阈值（+1~+3）"""
     high_level_treasure_match_mode: TreasureMatchMode = TreasureMatchMode.ANY
     """高等级属性词条的匹配方式：仅/和/或/三项相加。"""
-    high_level_treasure_sum_threshold: int = Field(default=6, ge=3, le=15)
-    """三项相加模式下，三个词条等级之和的阈值（3~15）。"""
+    high_level_treasure_sum_threshold: int = Field(default=6, ge=3, le=18)
+    """三项相加模式下，三个词条等级之和的阈值（3~18）。
+
+    上限 18 对应三个非技能词条 +6/+6/+6；同类型多词条允许存在，不能再按
+    「基础 +6、附加 +6、技能 +3」的 15 作为上限。
+    """
     high_level_treasure_sum_mode: SumMode = SumMode.LEVEL
     """「三项相加」的折算方式：等级相加 / 概率和值 / 冷却脂消耗。"""
-    high_level_treasure_sum_weighted_threshold: int = Field(default=12, ge=0, le=177)
+    high_level_treasure_sum_weighted_threshold: int = Field(default=12, ge=0, le=216)
     """概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，与等级和默认 6 同档）。
 
-    上限 177 是三项可达的最高分（+6/+6/+3 ≈ 177.07），设得更高则永远达不到，
-    会让该模式下所有基质都判为养成材料；下限 0 对应三项全为 +1 的 0 分。
+    上限 216 是三项可达的最高分（三个非技能词条 +6/+6/+6 ≈ 216.13）；同类型
+    多词条允许存在，不能再按一个技能词条上限 +3 的 177 算。设得更高则永远
+    达不到，会让该模式下所有基质都判为养成材料；下限 0 对应三项全为 +1 的
+    0 分。
     """
-    high_level_treasure_sum_grease_threshold: int = Field(default=180, ge=0, le=2240)
+    high_level_treasure_sum_grease_threshold: int = Field(default=180, ge=0, le=2730)
     """冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，与等级和默认 6 同档）。
 
-    上限 2240 是三项可达的最高消耗（+6/+6/+3 = 910+910+420）；下限 0 对应三项
+    上限 2730 是三项可达的最高消耗（三个非技能词条 +6 = 910+910+910）；同类型
+    多词条允许存在，不能再按一个技能词条上限 +3 的 2240 算。下限 0 对应三项
     全为 +1 的 0 分。
     """
     high_level_treasure_only_check_attribute: bool = True
@@ -258,18 +269,18 @@ class UserSetting(BaseModel):
     """非无瑕基质高等级技能属性词条的等级阈值（+1~+3）"""
     non_five_star_high_level_match_mode: TreasureMatchMode = TreasureMatchMode.ANY
     """非无瑕基质高等级属性词条的匹配方式：仅/和/或/三项相加。"""
-    non_five_star_high_level_sum_threshold: int = Field(default=6, ge=3, le=15)
-    """非无瑕基质三项相加模式下，三个词条等级之和的阈值（3~15）。"""
+    non_five_star_high_level_sum_threshold: int = Field(default=6, ge=3, le=18)
+    """非无瑕基质三项相加模式下，三个词条等级之和的阈值（3~18）。"""
     non_five_star_high_level_sum_mode: SumMode = SumMode.LEVEL
     """非无瑕基质「三项相加」的折算方式。"""
     non_five_star_high_level_sum_weighted_threshold: int = Field(
-        default=12, ge=0, le=177
+        default=12, ge=0, le=216
     )
-    """非无瑕基质概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，上限 177）。"""
+    """非无瑕基质概率和值模式下的阈值（默认 12 ≈ +2/+2/+2，上限 216）。"""
     non_five_star_high_level_sum_grease_threshold: int = Field(
-        default=180, ge=0, le=2240
+        default=180, ge=0, le=2730
     )
-    """非无瑕基质冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，上限 2240）。"""
+    """非无瑕基质冷却脂消耗模式下的阈值（默认 180 ≈ +2/+2/+2，上限 2730）。"""
     non_five_star_high_level_only_check_attribute: bool = True
     """非无瑕基质仅模式下是否检查基础属性槽位"""
     non_five_star_high_level_only_check_secondary: bool = True

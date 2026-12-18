@@ -242,7 +242,7 @@
                   :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项等级和 ≥"
-                  :max="15"
+                  :max="18"
                   :min="3"
                   style="max-width: 220px"
                   type="number"
@@ -255,7 +255,7 @@
                   :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项概率和值 ≥"
-                  :max="177"
+                  :max="216"
                   :min="0"
                   style="max-width: 220px"
                   type="number"
@@ -268,7 +268,7 @@
                   :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项冷却脂消耗 ≥"
-                  :max="2240"
+                  :max="2730"
                   :min="0"
                   style="max-width: 220px"
                   type="number"
@@ -283,15 +283,15 @@
                 variant="tonal"
               >
                 <div v-if="highLevelTreasureSumMode === 'level'">
-                  参考：三项等级直接相加，范围 3~15（例如 +2/+2/+2 = 6、+6/+6/+3 = 15）。
+                  参考：三项等级直接相加，范围 3~18（例如 +2/+2/+2 = 6、+6/+6/+6 = 18）。
                 </div>
                 <div v-else-if="highLevelTreasureSumMode === 'weighted'">
                   参考：+1=0、+2=1.67、+3=5.83、+4=15.01、+5=35.01、+6=72.04；技能
-                  +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~177。
+                  +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~216。
                 </div>
                 <div v-else>
                   参考：+1=0、+2=30、+3=90、+4=210、+5=460、+6=910；技能 +2=120、+3=420（技能上限
-                  +3）。三项合计 0~2240。
+                  +3）。三项合计 0~2730。
                 </div>
               </v-alert>
             </div>
@@ -644,7 +644,7 @@
                           density="compact"
                           hide-details
                           label="三项等级和 ≥"
-                          :max="15"
+                          :max="18"
                           :min="3"
                           style="max-width: 220px"
                           type="number"
@@ -656,7 +656,7 @@
                           density="compact"
                           hide-details
                           label="三项概率和值 ≥"
-                          :max="177"
+                          :max="216"
                           :min="0"
                           style="max-width: 220px"
                           type="number"
@@ -668,7 +668,7 @@
                           density="compact"
                           hide-details
                           label="三项冷却脂消耗 ≥"
-                          :max="2240"
+                          :max="2730"
                           :min="0"
                           style="max-width: 220px"
                           type="number"
@@ -683,15 +683,15 @@
                         variant="tonal"
                       >
                         <div v-if="nonFiveStarHighLevelSumMode === 'level'">
-                          参考：三项等级直接相加，范围 3~15（例如 +2/+2/+2 = 6、+6/+6/+3 = 15）。
+                          参考：三项等级直接相加，范围 3~18（例如 +2/+2/+2 = 6、+6/+6/+6 = 18）。
                         </div>
                         <div v-else-if="nonFiveStarHighLevelSumMode === 'weighted'">
                           参考：+1=0、+2=1.67、+3=5.83、+4=15.01、+5=35.01、+6=72.04；技能
-                          +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~177。
+                          +2=9.17、+3=32.98（技能上限 +3）。三项合计 0~216。
                         </div>
                         <div v-else>
                           参考：+1=0、+2=30、+3=90、+4=210、+5=460、+6=910；技能
-                          +2=120、+3=420（技能上限 +3）。三项合计 0~2240。
+                          +2=120、+3=420（技能上限 +3）。三项合计 0~2730。
                         </div>
                       </v-alert>
                     </div>
@@ -1550,21 +1550,18 @@ const config = computed(() => {
     high_level_treasure_secondary_threshold: highLevelTreasureSecondaryThreshold.value,
     high_level_treasure_skill_threshold: highLevelTreasureSkillThreshold.value,
     high_level_treasure_match_mode: highLevelTreasureMatchMode.value,
-    high_level_treasure_sum_threshold: Math.min(
-      15,
-      Math.max(3, Number(highLevelTreasureSumThreshold.value) || 6),
-    ),
+    high_level_treasure_sum_threshold: clampNumber(highLevelTreasureSumThreshold.value, 3, 18, 6),
     high_level_treasure_sum_mode: highLevelTreasureSumMode.value,
     high_level_treasure_sum_weighted_threshold: clampNumber(
       highLevelTreasureSumWeightedThreshold.value,
       0,
-      177,
+      216,
       12,
     ),
     high_level_treasure_sum_grease_threshold: clampNumber(
       highLevelTreasureSumGreaseThreshold.value,
       0,
-      2240,
+      2730,
       180,
     ),
     high_level_treasure_only_check_attribute: highLevelTreasureOnlyCheckAttribute.value,
@@ -1576,21 +1573,23 @@ const config = computed(() => {
     non_five_star_high_level_secondary_threshold: nonFiveStarHighLevelSecondaryThreshold.value,
     non_five_star_high_level_skill_threshold: nonFiveStarHighLevelSkillThreshold.value,
     non_five_star_high_level_match_mode: nonFiveStarHighLevelMatchMode.value,
-    non_five_star_high_level_sum_threshold: Math.min(
-      15,
-      Math.max(3, Number(nonFiveStarHighLevelSumThreshold.value) || 6),
+    non_five_star_high_level_sum_threshold: clampNumber(
+      nonFiveStarHighLevelSumThreshold.value,
+      3,
+      18,
+      6,
     ),
     non_five_star_high_level_sum_mode: nonFiveStarHighLevelSumMode.value,
     non_five_star_high_level_sum_weighted_threshold: clampNumber(
       nonFiveStarHighLevelSumWeightedThreshold.value,
       0,
-      177,
+      216,
       12,
     ),
     non_five_star_high_level_sum_grease_threshold: clampNumber(
       nonFiveStarHighLevelSumGreaseThreshold.value,
       0,
-      2240,
+      2730,
       180,
     ),
     non_five_star_high_level_only_check_attribute: nonFiveStarHighLevelOnlyCheckAttribute.value,

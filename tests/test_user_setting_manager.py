@@ -632,10 +632,12 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("high_level_treasure_sum_weighted_threshold", 178),
-        ("high_level_treasure_sum_grease_threshold", 2241),
-        ("non_five_star_high_level_sum_weighted_threshold", 178),
-        ("non_five_star_high_level_sum_grease_threshold", 2241),
+        ("high_level_treasure_sum_threshold", 19),
+        ("high_level_treasure_sum_weighted_threshold", 217),
+        ("high_level_treasure_sum_grease_threshold", 2731),
+        ("non_five_star_high_level_sum_threshold", 19),
+        ("non_five_star_high_level_sum_weighted_threshold", 217),
+        ("non_five_star_high_level_sum_grease_threshold", 2731),
         ("high_level_treasure_sum_weighted_threshold", -1),
         ("high_level_treasure_sum_grease_threshold", -1),
     ],
@@ -647,7 +649,7 @@ def test_sum_threshold_rejects_unattainable_values(field, value):
 
 
 def test_sum_threshold_accepts_full_attainable_range():
-    """0 分（三项全 +1）与三项最高分（概率 177、冷却脂 2240）都必须可选。"""
+    """0 分（三项全 +1）与三个非技能词条 +6 的满档分数都必须可选。"""
     setting = UserSetting(
         high_level_treasure_sum_weighted_threshold=0,
         high_level_treasure_sum_grease_threshold=0,
@@ -658,21 +660,29 @@ def test_sum_threshold_accepts_full_attainable_range():
     assert setting.high_level_treasure_sum_grease_threshold == 0
 
     upper = UserSetting(
-        high_level_treasure_sum_weighted_threshold=177,
-        high_level_treasure_sum_grease_threshold=2240,
-        non_five_star_high_level_sum_weighted_threshold=177,
-        non_five_star_high_level_sum_grease_threshold=2240,
+        high_level_treasure_sum_threshold=18,
+        high_level_treasure_sum_weighted_threshold=216,
+        high_level_treasure_sum_grease_threshold=2730,
+        non_five_star_high_level_sum_threshold=18,
+        non_five_star_high_level_sum_weighted_threshold=216,
+        non_five_star_high_level_sum_grease_threshold=2730,
     )
-    assert upper.high_level_treasure_sum_weighted_threshold == 177
-    assert upper.high_level_treasure_sum_grease_threshold == 2240
+    assert upper.high_level_treasure_sum_threshold == 18
+    assert upper.high_level_treasure_sum_weighted_threshold == 216
+    assert upper.high_level_treasure_sum_grease_threshold == 2730
+    assert upper.non_five_star_high_level_sum_threshold == 18
+    assert upper.non_five_star_high_level_sum_weighted_threshold == 216
+    assert upper.non_five_star_high_level_sum_grease_threshold == 2730
 
 
 def test_sum_threshold_upper_bounds_match_attainable_max():
     """上限必须正好等于折算表能算出的最高分，避免两份数字各自漂移。
 
-    折算表在 `core/scanner/evaluate.py`，阈值上限在 schema 里用字面量声明；
-    这条测试把两者钉在一起：上限既不能高于最高分（否则该模式静默失效），
-    也不能低于最高分（否则用户无法表达「只要满分」）。
+    「三项相加」允许同类型多词条，非技能词条都能到 +6；不能只按
+    「基础 +6、附加 +6、技能 +3」的 15/177/2240 当上限。折算表在
+    `core/scanner/evaluate.py`，阈值上限在 schema 里用字面量声明；这条测试
+    把两者钉在一起：上限既不能高于最高分（否则该模式静默失效），也不能
+    低于最高分（否则用户无法表达「只要满分」）。
     """
     from endfield_essence_recognizer.core.scanner.evaluate import (
         _grease_sum,
@@ -680,8 +690,12 @@ def test_sum_threshold_upper_bounds_match_attainable_max():
     )
     from endfield_essence_recognizer.game_data.models.v2 import StatType
 
-    full_types = [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
-    best_levels = (6, 6, 3)  # 两个 +6 词条 + 技能上限 +3
+    best_types = [
+        StatType.ATTRIBUTE,
+        StatType.SECONDARY,
+        StatType.SECONDARY,
+    ]
+    best_levels = (6, 6, 6)
 
     def upper_bound(field_name: str) -> int:
         metadata = UserSetting.model_fields[field_name].metadata
@@ -689,17 +703,19 @@ def test_sum_threshold_upper_bounds_match_attainable_max():
         assert bounds, f"{field_name} 没有上限约束"
         return bounds[0]
 
+    assert upper_bound("high_level_treasure_sum_threshold") == sum(best_levels)
     assert upper_bound("high_level_treasure_sum_weighted_threshold") == int(
-        _weighted_sum(best_levels, full_types)
+        _weighted_sum(best_levels, best_types)
     )
     assert upper_bound("high_level_treasure_sum_grease_threshold") == int(
-        _grease_sum(best_levels, full_types)
+        _grease_sum(best_levels, best_types)
     )
+    assert upper_bound("non_five_star_high_level_sum_threshold") == sum(best_levels)
     assert upper_bound("non_five_star_high_level_sum_weighted_threshold") == int(
-        _weighted_sum(best_levels, full_types)
+        _weighted_sum(best_levels, best_types)
     )
     assert upper_bound("non_five_star_high_level_sum_grease_threshold") == int(
-        _grease_sum(best_levels, full_types)
+        _grease_sum(best_levels, best_types)
     )
 
 
