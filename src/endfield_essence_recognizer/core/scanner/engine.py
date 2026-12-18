@@ -173,6 +173,32 @@ def detect_skipped_cells(
     return skipped_cells
 
 
+#: 词条语义类型的中文短名，用于识别日志里标注同类型词条重复。
+_STAT_TYPE_LABELS: dict[StatType, str] = {
+    StatType.ATTRIBUTE: "基础",
+    StatType.SECONDARY: "附加",
+    StatType.SKILL: "技能",
+}
+
+
+def _duplicate_stat_types_note(stat_types: list[StatType | None]) -> str:
+    """返回"同类型词条重复"的日志片段，没有重复时返回空串。
+
+    未使用预刻券时，基质本身就可能出现两个及以上的同类型词条，并不是识别
+    错误。把情况写进识别日志，便于排查「仅」模式下同一类型多个词条的达标
+    口径，以及「和」模式为何判为养成材料（它要求三个类型齐备）。
+    """
+    counts = Counter(stat_type for stat_type in stat_types if stat_type is not None)
+    repeated = [
+        f"{_STAT_TYPE_LABELS.get(stat_type, str(stat_type))}×{count}"
+        for stat_type, count in counts.items()
+        if count > 1
+    ]
+    if not repeated:
+        return ""
+    return f"，同类型词条：<yellow>{'、'.join(repeated)}</>"
+
+
 def recognize_essence(
     image_source: ImageSource,
     ctx: ScannerContext,
@@ -265,7 +291,9 @@ def recognize_essence(
     }.get(rarity_label, "未知")
 
     logger.opt(colors=True).info(
-        f"已识别当前基质，属性: <magenta>{stats_name}</>, 稀有度: {rarity_text}, <magenta>{abandon_label.value}</>, <magenta>{locked_label.value}</>"
+        f"已识别当前基质，属性: <magenta>{stats_name}</>, 稀有度: {rarity_text}, "
+        f"<magenta>{abandon_label.value}</>, <magenta>{locked_label.value}</>"
+        f"{_duplicate_stat_types_note(stat_types)}"
     )
 
     return EssenceData(

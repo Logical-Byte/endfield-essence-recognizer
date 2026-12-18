@@ -85,6 +85,37 @@ def test_post_config(client, test_manager, test_settings_file):
     assert file_data["trash_weapon_ids"] == ["new_weapon_from_api"]
 
 
+def test_post_config_roundtrips_sum_threshold_bounds(client, test_settings_file):
+    """相加阈值的新范围（0 与重复类型可达上限）保存后应原样读回。"""
+    payload = {
+        "high_level_treasure_sum_threshold": 18,
+        "high_level_treasure_sum_weighted_threshold": 0,
+        "high_level_treasure_sum_grease_threshold": 0,
+        "non_five_star_high_level_sum_threshold": 18,
+        "non_five_star_high_level_sum_weighted_threshold": 216,
+        "non_five_star_high_level_sum_grease_threshold": 2730,
+    }
+
+    response = client.post("/api/config", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    for field_name, expected in payload.items():
+        assert data[field_name] == expected
+
+    reloaded = client.get("/api/config")
+    assert reloaded.status_code == 200
+    reloaded_data = reloaded.json()
+    for field_name, expected in payload.items():
+        assert reloaded_data[field_name] == expected
+
+    # 再新建一个管理器从磁盘加载，确认落盘值没有被校验或序列化改掉。
+    disk_manager = UserSettingManager(test_settings_file)
+    disk_manager.load_user_setting()
+    disk_setting = disk_manager.get_user_setting()
+    for field_name, expected in payload.items():
+        assert getattr(disk_setting, field_name) == expected
+
+
 def test_post_config_invalid_data(client):
     """Test the POST /api/config endpoint with invalid data."""
     invalid_config = {"trash_weapon_ids": "not a list"}

@@ -246,6 +246,119 @@ def test_recognize_essence_screenshot_calls(mock_scanner_context, mock_profile):
     assert image_source.screenshot.call_count == 1
 
 
+def test_duplicate_stat_types_note():
+    """识别日志里的同类型词条标注：只在同类型出现多次时追加。"""
+    from endfield_essence_recognizer.core.scanner.engine import (
+        _duplicate_stat_types_note,
+    )
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY]
+        )
+        == "，同类型词条：<yellow>附加×2</>"
+    )
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.SECONDARY, StatType.SECONDARY, StatType.SECONDARY]
+        )
+        == "，同类型词条：<yellow>附加×3</>"
+    )
+    # 类型齐备（含未识别行）时不追加任何内容
+    assert (
+        _duplicate_stat_types_note(
+            [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SKILL]
+        )
+        == ""
+    )
+    assert _duplicate_stat_types_note([StatType.ATTRIBUTE, None, None]) == ""
+    # 未识别行不参与计数
+    assert (
+        _duplicate_stat_types_note([StatType.SKILL, StatType.SKILL, None])
+        == "，同类型词条：<yellow>技能×2</>"
+    )
+
+
+def test_recognize_essence_logs_duplicate_stat_types(
+    mock_scanner_context, mock_profile
+):
+    """接线测试：同类型词条的标注真的出现在 recognize_essence 的识别日志里。"""
+    from types import SimpleNamespace
+
+    from endfield_essence_recognizer.core.scanner.engine import recognize_essence
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    # 三行属性都识别出来，其中两行是同一语义类型（未用预刻券时的真实情况）
+    types_by_stat = {
+        "atk": StatType.ATTRIBUTE,
+        "def": StatType.SECONDARY,
+        "hp": StatType.SECONDARY,
+    }
+    mock_scanner_context.attr_recognizer.recognize_roi.side_effect = [
+        ("atk", 0.9),
+        ("def", 0.9),
+        ("hp", 0.9),
+    ]
+    mock_scanner_context.static_game_data.get_stat.side_effect = lambda stat_id: (
+        SimpleNamespace(name=f"属性{stat_id}", type=types_by_stat[stat_id])
+    )
+    mock_scanner_context.attr_level_recognizer.recognize_levels.return_value = [6, 6, 3]
+
+    image_source = MagicMock()
+    image_source.screenshot.return_value = np.zeros(
+        (mock_profile.RESOLUTION[1], mock_profile.RESOLUTION[0], 3), dtype=np.uint8
+    )
+    image_source.get_client_size.return_value = mock_profile.RESOLUTION
+
+    messages = _capture_loguru_messages(
+        lambda: recognize_essence(image_source, mock_scanner_context, mock_profile)
+    )
+
+    recognized_logs = [m for m in messages if "已识别当前基质" in m]
+    assert recognized_logs, messages
+    assert "同类型词条：附加×2" in recognized_logs[0], recognized_logs[0]
+
+
+def test_recognize_essence_log_has_no_duplicate_note_when_types_complete(
+    mock_scanner_context, mock_profile
+):
+    """类型齐备时识别日志不应出现同类型标注（避免日志噪音）。"""
+    from types import SimpleNamespace
+
+    from endfield_essence_recognizer.core.scanner.engine import recognize_essence
+    from endfield_essence_recognizer.game_data.models.v2 import StatType
+
+    types_by_stat = {
+        "atk": StatType.ATTRIBUTE,
+        "def": StatType.SECONDARY,
+        "hp": StatType.SKILL,
+    }
+    mock_scanner_context.attr_recognizer.recognize_roi.side_effect = [
+        ("atk", 0.9),
+        ("def", 0.9),
+        ("hp", 0.9),
+    ]
+    mock_scanner_context.static_game_data.get_stat.side_effect = lambda stat_id: (
+        SimpleNamespace(name=f"属性{stat_id}", type=types_by_stat[stat_id])
+    )
+    mock_scanner_context.attr_level_recognizer.recognize_levels.return_value = [6, 6, 3]
+
+    image_source = MagicMock()
+    image_source.screenshot.return_value = np.zeros(
+        (mock_profile.RESOLUTION[1], mock_profile.RESOLUTION[0], 3), dtype=np.uint8
+    )
+    image_source.get_client_size.return_value = mock_profile.RESOLUTION
+
+    messages = _capture_loguru_messages(
+        lambda: recognize_essence(image_source, mock_scanner_context, mock_profile)
+    )
+
+    recognized_logs = [m for m in messages if "已识别当前基质" in m]
+    assert recognized_logs, messages
+    assert "同类型词条" not in recognized_logs[0], recognized_logs[0]
+
+
 def test_recognize_once_screenshot_calls(mock_scanner_context, mock_profile):
     from endfield_essence_recognizer.core.scanner.engine import recognize_once
 
