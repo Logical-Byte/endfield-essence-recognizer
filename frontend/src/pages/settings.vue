@@ -1207,6 +1207,7 @@ import ItemIcon from '@/components/ItemIcon.vue'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
 import { useToast } from '@/composables/useToast'
 import { useUpdateMirrors } from '@/composables/useUpdateMirrors'
+import { clampNumber } from '@/utils/clamp'
 import { useStaticData } from '@/utils/gameData/staticData'
 import {
   buildFullCustomStatMatrix,
@@ -1521,17 +1522,6 @@ function isTypePartiallySelected(groupId: string): boolean {
  * 输入框清空时 v-model.number 给的是空字符串，此时回落默认值；输入 `0` 之类
  * 的越界值则钳到下限，不能当成「没填」而悄悄改回 1600×900。
  */
-function clampWindowDimension(
-  value: number | string,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (value === '' || !Number.isFinite(numeric)) return fallback
-  return Math.min(max, Math.max(min, numeric))
-}
-
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
@@ -1549,8 +1539,8 @@ const config = computed(() => {
     skip_deprecated_essence: skipDeprecatedEssence.value,
     // window_last_* 由程序在退出时写入，客户端不提交，避免用加载时的旧值覆盖新尺寸
     window_size_mode: windowSizeMode.value,
-    window_width: clampWindowDimension(windowWidth.value, 400, 10_000, 1600),
-    window_height: clampWindowDimension(windowHeight.value, 300, 10_000, 900),
+    window_width: clampNumber(windowWidth.value, 400, 10_000, 1600),
+    window_height: clampNumber(windowHeight.value, 300, 10_000, 900),
     high_level_treasure_enabled: highLevelTreasureEnabled.value,
     high_level_treasure_attribute_threshold: highLevelTreasureAttributeThreshold.value,
     high_level_treasure_secondary_threshold: highLevelTreasureSecondaryThreshold.value,
@@ -1561,13 +1551,17 @@ const config = computed(() => {
       Math.max(3, Number(highLevelTreasureSumThreshold.value) || 6),
     ),
     high_level_treasure_sum_mode: highLevelTreasureSumMode.value,
-    high_level_treasure_sum_weighted_threshold: Math.min(
-      200,
-      Math.max(1, Number(highLevelTreasureSumWeightedThreshold.value) || 12),
+    high_level_treasure_sum_weighted_threshold: clampNumber(
+      highLevelTreasureSumWeightedThreshold.value,
+      0,
+      177,
+      12,
     ),
-    high_level_treasure_sum_grease_threshold: Math.min(
-      2400,
-      Math.max(1, Number(highLevelTreasureSumGreaseThreshold.value) || 180),
+    high_level_treasure_sum_grease_threshold: clampNumber(
+      highLevelTreasureSumGreaseThreshold.value,
+      0,
+      2240,
+      180,
     ),
     high_level_treasure_only_check_attribute: highLevelTreasureOnlyCheckAttribute.value,
     high_level_treasure_only_check_secondary: highLevelTreasureOnlyCheckSecondary.value,
@@ -1583,13 +1577,17 @@ const config = computed(() => {
       Math.max(3, Number(nonFiveStarHighLevelSumThreshold.value) || 6),
     ),
     non_five_star_high_level_sum_mode: nonFiveStarHighLevelSumMode.value,
-    non_five_star_high_level_sum_weighted_threshold: Math.min(
-      200,
-      Math.max(1, Number(nonFiveStarHighLevelSumWeightedThreshold.value) || 12),
+    non_five_star_high_level_sum_weighted_threshold: clampNumber(
+      nonFiveStarHighLevelSumWeightedThreshold.value,
+      0,
+      177,
+      12,
     ),
-    non_five_star_high_level_sum_grease_threshold: Math.min(
-      2400,
-      Math.max(1, Number(nonFiveStarHighLevelSumGreaseThreshold.value) || 180),
+    non_five_star_high_level_sum_grease_threshold: clampNumber(
+      nonFiveStarHighLevelSumGreaseThreshold.value,
+      0,
+      2240,
+      180,
     ),
     non_five_star_high_level_only_check_attribute: nonFiveStarHighLevelOnlyCheckAttribute.value,
     non_five_star_high_level_only_check_secondary: nonFiveStarHighLevelOnlyCheckSecondary.value,
@@ -1701,8 +1699,8 @@ async function getConfig() {
   highLevelTreasureMatchMode.value = high_level_treasure_match_mode || 'any'
   highLevelTreasureSumThreshold.value = high_level_treasure_sum_threshold || 6
   highLevelTreasureSumMode.value = high_level_treasure_sum_mode || 'level'
-  highLevelTreasureSumWeightedThreshold.value = high_level_treasure_sum_weighted_threshold || 12
-  highLevelTreasureSumGreaseThreshold.value = high_level_treasure_sum_grease_threshold || 180
+  highLevelTreasureSumWeightedThreshold.value = high_level_treasure_sum_weighted_threshold ?? 12
+  highLevelTreasureSumGreaseThreshold.value = high_level_treasure_sum_grease_threshold ?? 180
   highLevelTreasureOnlyCheckAttribute.value = high_level_treasure_only_check_attribute !== false
   highLevelTreasureOnlyCheckSecondary.value = high_level_treasure_only_check_secondary !== false
   highLevelTreasureOnlyCheckSkill.value = high_level_treasure_only_check_skill !== false
@@ -1716,9 +1714,9 @@ async function getConfig() {
   nonFiveStarHighLevelSumThreshold.value = non_five_star_high_level_sum_threshold || 6
   nonFiveStarHighLevelSumMode.value = non_five_star_high_level_sum_mode || 'level'
   nonFiveStarHighLevelSumWeightedThreshold.value =
-    non_five_star_high_level_sum_weighted_threshold || 12
+    non_five_star_high_level_sum_weighted_threshold ?? 12
   nonFiveStarHighLevelSumGreaseThreshold.value =
-    non_five_star_high_level_sum_grease_threshold || 180
+    non_five_star_high_level_sum_grease_threshold ?? 180
   nonFiveStarHighLevelOnlyCheckAttribute.value =
     non_five_star_high_level_only_check_attribute !== false
   nonFiveStarHighLevelOnlyCheckSecondary.value =
