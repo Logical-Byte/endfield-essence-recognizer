@@ -44,7 +44,8 @@ async def post_config(
     profile_manager.prune_custom_stat_refs(
         set(user_setting_manager.get_custom_stat_ids())
     )
-    if not user_setting_manager.get_user_setting_ref().sound_enabled:
+    setting = user_setting_manager.get_user_setting_ref()
+    if not setting.sound_enabled or setting.sound_volume <= 0:
         audio_service.stop()
     return user_setting_manager.get_user_setting_ref()
 
@@ -62,6 +63,5 @@ async def reset_config(
     """
     user_setting_manager.reset_to_default()
     profile_manager.prune_custom_stat_refs(set())
-    if not user_setting_manager.get_user_setting_ref().sound_enabled:
-        audio_service.stop()
+    audio_service.stop()
     return user_setting_manager.get_user_setting_ref()

@@ -108,6 +108,12 @@ def test_post_config_keeps_sound(client, mock_audio_service):
     mock_audio_service.stop.assert_not_called()
 
 
+def test_post_config_zero_volume_stops_current_sound(client, mock_audio_service):
+    response = client.post("/api/config", json={"sound_volume": 0})
+    assert response.status_code == 200
+    mock_audio_service.stop.assert_called_once()
+
+
 def test_post_config_roundtrips_sum_threshold_bounds(client, test_settings_file):
     """相加阈值的新范围（0 与重复类型可达上限）保存后应原样读回。"""
     payload = {
@@ -236,3 +242,9 @@ def test_reset_config_prunes_all_custom_stat_refs(client, test_profile_manager):
     profile = test_profile_manager.get_active_profile()
     assert [e.weapon_id for e in profile.treasure_matrix] == ["wpn_normal"]
     assert profile.weapon_priorities == {"wpn_normal": 4}
+
+
+def test_reset_config_stops_current_sound(client, mock_audio_service):
+    response = client.post("/api/config/reset")
+    assert response.status_code == 200
+    mock_audio_service.stop.assert_called_once()
