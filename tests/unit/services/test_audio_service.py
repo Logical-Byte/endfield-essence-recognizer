@@ -57,10 +57,15 @@ def test_audio_service_profile_files_exist():
     """默认 profile 中的全部内置音频与旧音效文件都存在。"""
     profile = build_audio_service_profile()
     assert set(profile.builtin_sounds) == set(BUILTIN_SOUND_IDS)
-    resources = [profile.legacy_enable_sound, *profile.builtin_sounds.values()]
-    for resource in resources:
+    resolved_paths: set[Path] = set()
+    for sound_id, resource in profile.builtin_sounds.items():
         with importlib.resources.as_file(resource.path) as file_path:
             assert file_path.is_file(), f"sound file does not exist: {file_path}"
+            assert file_path.name == f"{sound_id}.wav"
+            resolved_paths.add(file_path.resolve())
+    assert len(resolved_paths) == len(profile.builtin_sounds)
+    with importlib.resources.as_file(profile.legacy_enable_sound.path) as file_path:
+        assert file_path.name == "enable.wav"
 
 
 @patch(WINSOUND_PATH)
@@ -199,6 +204,58 @@ def test_audio_service_preview_rejects_missing_custom_file(
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
+
+
+@patch(WINSOUND_PATH)
+def test_audio_service_rejects_network_path_before_filesystem_access(
+    mock_winsound, profile, tmp_path
+):
+    """UNC 路径必须在任何文件系统访问前被拒绝。"""
+    service, _setting = make_service(profile, tmp_path)
+    unc_path = r"\\server\share\sound.wav"
+    with patch.object(
+        Path,
+        "is_file",
+        side_effect=AssertionError("UNC path must not touch the filesystem"),
+    ):
+        played, message = service.preview(SoundEvent.START, unc_path)
+    assert played is False
+    assert "不存在" in message
+    mock_winsound.PlaySound.assert_not_called()
+
+
+@patch(WINSOUND_PATH)
+def test_audio_service_rejects_invalid_wav_content(mock_winsound, profile, tmp_path):
+    invalid = tmp_path / "invalid.wav"
+    invalid.write_text("not a wav file", encoding="utf-8")
+    service, _setting = make_service(profile, tmp_path)
+    played, message = service.preview(SoundEvent.START, str(invalid))
+    assert played is False
+    assert "不存在" in message
+    mock_winsound.PlaySound.assert_not_called()
+
+
+@patch(WINSOUND_PATH)
+def test_audio_service_rechecks_master_switch_before_playback(
+    mock_winsound, profile, tmp_path
+):
+    """缩放期间关闭总开关后，不应再启动播放。"""
+    service, setting = make_service(profile, tmp_path, sound_volume=50)
+
+    def mute_while_scaling(source, volume):
+        setting.sound_enabled = False
+        return tmp_path / "enable.wav"
+
+    with patch.object(service, "_scaled_wav", side_effect=mute_while_scaling):
+        service.play_start()
+    mock_winsound.PlaySound.assert_not_called()
+
+
+@patch(WINSOUND_PATH)
+def test_audio_service_stop(mock_winsound, profile, tmp_path):
+    service, _setting = make_service(profile, tmp_path)
+    service.stop()
+    mock_winsound.PlaySound.assert_called_once_with(None, 0)
 
 
 @patch("endfield_essence_recognizer.services.audio_service.logger")

@@ -12,6 +12,7 @@ import array
 import hashlib
 import importlib.resources
 import importlib.resources.abc as importlib_abc
+import os
 import sys
 import tempfile
 import threading
@@ -43,6 +44,11 @@ BUILTIN_SOUND_IDS: tuple[str, ...] = (
     *(f"audio{index}" for index in range(1, 7)),
 )
 
+_SUPPORTED_SAMPLE_WIDTHS = (1, 2, 3, 4)
+_SCALE_CHUNK_FRAMES = 8192
+_MAX_CACHE_FILES = 32
+_MAX_CACHE_BYTES = 64 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class SoundResource:
@@ -72,8 +78,34 @@ def build_audio_service_profile() -> AudioServiceProfile:
     )
 
 
+def validate_wav_file(path: Path) -> str | None:
+    """检查 WAV 是否为可缩放的未压缩 PCM 格式。
+
+    Returns:
+        格式不受支持时的错误说明；受支持时返回 None。
+    """
+    try:
+        with wave.open(str(path), "rb") as reader:
+            if reader.getcomptype() != "NONE":
+                return "仅支持未压缩的 PCM WAV 文件"
+            if reader.getsampwidth() not in _SUPPORTED_SAMPLE_WIDTHS:
+                return f"不支持的 WAV 采样位宽: {reader.getsampwidth()}"
+    except (wave.Error, OSError, EOFError):
+        return "无法读取 WAV 文件"
+    return None
+
+
+def _is_local_drive_path(path: Path) -> bool:
+    """只接受本地盘符路径，拒绝 UNC、设备路径等网络路径。"""
+    text = str(path)
+    if text.startswith(("\\\\", "//")):
+        return False
+    drive = path.drive
+    return len(drive) == 2 and drive[0].isalpha() and drive[1] == ":"
+
+
 def _scale_wav_file(source: Path, target: Path, volume: int) -> None:
-    """把 WAV 的 PCM 采样按音量缩放后写入目标文件。
+    """把 WAV 的 PCM 采样按音量缩放后原子写入目标文件。
 
     Args:
         source: 源 WAV 文件。
@@ -85,22 +117,32 @@ def _scale_wav_file(source: Path, target: Path, volume: int) -> None:
         ValueError: 采样位宽不受支持。
     """
     factor = max(0, min(100, volume)) / 100.0
-    with wave.open(str(source), "rb") as reader:
-        if reader.getcomptype() != "NONE":
-            raise ValueError("仅支持未压缩的 PCM WAV")
-        channels = reader.getnchannels()
-        sample_width = reader.getsampwidth()
-        frame_rate = reader.getframerate()
-        frames = reader.readframes(reader.getnframes())
-
-    scaled = _scale_pcm_bytes(frames, sample_width, factor)
-
     target.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(target), "wb") as writer:
-        writer.setnchannels(channels)
-        writer.setsampwidth(sample_width)
-        writer.setframerate(frame_rate)
-        writer.writeframes(scaled)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with wave.open(str(source), "rb") as reader:
+            if reader.getcomptype() != "NONE":
+                raise ValueError("仅支持未压缩的 PCM WAV")
+            sample_width = reader.getsampwidth()
+            if sample_width not in _SUPPORTED_SAMPLE_WIDTHS:
+                raise ValueError(f"不支持的 WAV 采样位宽: {sample_width}")
+            with wave.open(str(tmp_path), "wb") as writer:
+                writer.setnchannels(reader.getnchannels())
+                writer.setsampwidth(sample_width)
+                writer.setframerate(reader.getframerate())
+                while True:
+                    chunk = reader.readframes(_SCALE_CHUNK_FRAMES)
+                    if not chunk:
+                        break
+                    writer.writeframes(_scale_pcm_bytes(chunk, sample_width, factor))
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _scale_pcm_bytes(frames: bytes, sample_width: int, factor: float) -> bytes:
@@ -190,6 +232,13 @@ class AudioService:
         """播放基质扫描自然完成提示音。"""
         self._play_event(SoundEvent.COMPLETE)
 
+    def stop(self) -> None:
+        """立即停止当前正在播放的提示音。"""
+        try:
+            winsound.PlaySound(None, 0)
+        except Exception as e:
+            logger.error("Failed to stop sound: {}", e)
+
     def preview(self, event: SoundEvent, sound: str | None = None) -> tuple[bool, str]:
         """播放试音，遵循总开关、事件开关与当前音量。
 
@@ -253,9 +302,11 @@ class AudioService:
         if builtin is not None:
             return builtin
         path = Path(sound)
-        if not path.is_absolute():
+        if not path.is_absolute() or not _is_local_drive_path(path):
             return None
         if path.suffix.lower() != ".wav" or not path.is_file():
+            return None
+        if validate_wav_file(path) is not None:
             return None
         return SoundResource(path)
 
@@ -273,6 +324,8 @@ class AudioService:
                     play_path = self._scaled_wav(file_path, volume)
                     if play_path is None:
                         return False
+                if not self._get_setting().sound_enabled:
+                    return False
                 winsound.PlaySound(
                     str(play_path), winsound.SND_FILENAME | winsound.SND_ASYNC
                 )
@@ -290,14 +343,41 @@ class AudioService:
             ).hexdigest()
             target = self._cache_dir / f"{cache_key}.wav"
             with self._cache_lock:
-                if not target.exists():
+                if not target.exists() or validate_wav_file(target) is not None:
                     _scale_wav_file(source, target, volume)
+                self._prune_cache(keep=target)
             return target
         except Exception as e:
             logger.warning(
                 "Failed to scale sound {} to volume {}: {}", source, volume, e
             )
             return None
+
+    def _prune_cache(self, keep: Path) -> None:
+        """限制缩放缓存的数量与总大小，避免临时目录无限增长。"""
+        try:
+            entries: list[tuple[float, int, Path]] = []
+            for path in self._cache_dir.glob("*.wav"):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                entries.append((stat.st_mtime, stat.st_size, path))
+            entries.sort(key=lambda item: item[0], reverse=True)
+            total_bytes = 0
+            kept = 0
+            for _mtime, size, path in entries:
+                if path == keep:
+                    total_bytes += size
+                    kept += 1
+                    continue
+                if kept >= _MAX_CACHE_FILES or total_bytes + size > _MAX_CACHE_BYTES:
+                    path.unlink(missing_ok=True)
+                else:
+                    total_bytes += size
+                    kept += 1
+        except OSError as e:
+            logger.debug("Failed to prune sound cache: {}", e)
 
 
 def _event_label(event: SoundEvent) -> str:
