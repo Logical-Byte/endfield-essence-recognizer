@@ -2,6 +2,8 @@ import threading
 import time
 from unittest.mock import MagicMock
 
+import pytest
+
 from endfield_essence_recognizer.core.scanner.engine import (
     OneTimeRecognitionEngine,
     ScannerEngine,
@@ -212,4 +214,25 @@ def test_scanner_service_single_recognition_does_not_play_complete():
     _wait_until_not_running(service)
 
     audio_service.play_start.assert_called_once()
+    audio_service.play_complete.assert_not_called()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_scanner_service_exception_does_not_play_complete():
+    """引擎异常退出时不播放完成音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+        raise RuntimeError("boom")
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
     audio_service.play_complete.assert_not_called()

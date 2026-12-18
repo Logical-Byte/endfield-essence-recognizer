@@ -119,17 +119,20 @@ class ScannerService:
                 """包装执行逻辑，在完成后触发同步"""
                 # 在执行前保存引擎引用，避免竞态条件
                 engine_ref = scanner
+                completed_normally = False
                 try:
                     scanner.execute(self._stop_event)
+                    completed_normally = True
                 finally:
                     manually_stopped = self._stop_event.is_set()
                     # 扫描完成后保存数据并同步（无论是正常完成还是被中断）
                     # 使用保存的引擎引用，而不是 self._current_engine
                     self._on_scan_complete(engine_ref)
                     # 只有基质扫描自然跑完才播放完成音；手动停止由 stop_scan
-                    # 播放停止音，避免两个提示音连续打架。
+                    # 播放停止音，异常退出也不播放，避免两个提示音连续打架。
                     if (
-                        not manually_stopped
+                        completed_normally
+                        and not manually_stopped
                         and is_essence_scan
                         and self._audio_service
                     ):
