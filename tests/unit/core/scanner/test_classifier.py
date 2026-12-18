@@ -404,6 +404,23 @@ def test_only_mode_without_any_checked_type_present_fails(
     assert result.quality == EssenceQuality.TRASH
 
 
+def test_only_mode_with_all_checks_disabled_fails(
+    mock_static_game_data, default_settings
+):
+    """「仅」模式三个类型全不勾选时没有判定项，不能因为空集合而通过。"""
+    setting = _enable_only_mode(default_settings, False, False, False)
+    essence = _make_essence(
+        ["A", "B", "C"],
+        _FULL_TYPES,
+        [6, 6, 3],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
 def test_only_mode_ignores_unchecked_types(mock_static_game_data, default_settings):
     """「仅」模式只勾选基础时，未勾选的附加/技能缺失不影响判定。"""
     setting = _enable_only_mode(default_settings, True, False, False)
@@ -715,7 +732,7 @@ def test_sum_mode_thresholds_are_independent_per_mode(
 def test_sum_mode_treats_missing_level_as_level_one(
     mock_static_game_data, default_settings
 ):
-    """未识别的等级按 1 级（贡献 0）计入，不参与折算。"""
+    """概率和值/冷却脂模式把缺失等级按 1 级（权重 0）计入。"""
     setting = _enable_sum_mode(default_settings, SumMode.GREASE)
     setting.high_level_treasure_sum_grease_threshold = 200
 
@@ -740,6 +757,26 @@ def test_sum_mode_treats_missing_level_as_level_one(
 
     assert passed.quality == EssenceQuality.TREASURE
     assert failed.quality == EssenceQuality.TRASH
+
+
+def test_sum_mode_level_does_not_count_missing_level(
+    mock_static_game_data, default_settings
+):
+    """等级相加保持旧口径：缺失等级不贡献，不能按 1 级多加 1 分。"""
+    setting = _enable_sum_mode(default_settings, SumMode.LEVEL)
+    setting.high_level_treasure_sum_threshold = 13
+    essence = _make_essence(
+        ["A", "B", "C"],
+        _FULL_TYPES,
+        [6, 6, None],
+    )
+
+    failed = classify_essence(essence, setting, mock_static_game_data)
+    setting.high_level_treasure_sum_threshold = 12
+    passed = classify_essence(essence, setting, mock_static_game_data)
+
+    assert failed.quality == EssenceQuality.TRASH
+    assert passed.quality == EssenceQuality.TREASURE
 
 
 def test_sum_mode_ignores_rows_without_recognized_stat(
@@ -988,6 +1025,27 @@ def test_non_five_star_sum_mode_uses_own_settings(
 
     assert result.quality == EssenceQuality.TREASURE
     assert result.is_high_level is True
+
+
+def test_non_five_star_weighted_sum_mode_reports_info(
+    mock_static_game_data, default_settings
+):
+    """非无瑕独立设置下概率和值模式也能通过并生成命中明细。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
+    setting.non_five_star_high_level_sum_mode = SumMode.WEIGHTED
+    setting.non_five_star_high_level_sum_weighted_threshold = 12
+    essence = _make_essence(
+        ["A", "B", "C"], _FULL_TYPES, [2, 2, 2], rarity=RarityLabel.FOUR
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+    assert "A+2" in result.high_level_info
 
 
 def test_non_five_star_sum_mode_inherits_without_separate_settings(

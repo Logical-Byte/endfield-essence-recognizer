@@ -63,10 +63,9 @@ _TYPE_TO_SLOT: dict[StatType, str] = {
 def _has_all_stat_types(stat_types: list[StatType | None]) -> bool:
     """判断三个语义类型（基础 / 附加 / 技能）是否齐备。
 
-    无瑕基质固定有这三个词条，所以"缺词条"只会表现为某个类型空缺、另一个
-    类型被重复识别（词条识别串位）。「和」判定要求三项全部达标，必须同时
-    校验类型齐备 —— 只看"每个位置 >= 自身类型的阈值"时，重复类型会顶替
-    缺失类型的位置，把缺词条的基质误判为宝藏。
+    「和」判定要求三个语义类型都出现且达标，必须同时校验类型齐备 —— 只看
+    "每个位置 >= 自身类型的阈值"时，重复类型会顶替缺失类型的位置。未使用
+    预刻券时同类型多词条可能本身就是正常情况，但「和」仍要求三项齐全。
     """
     present_types = {stat_type for stat_type in stat_types if stat_type is not None}
     return present_types >= set(_TYPE_TO_SLOT)
@@ -177,8 +176,9 @@ def _sum_high_level_total(
     和值 / 冷却脂消耗还依赖类型选档位表（技能上限 +3），类型不明会让未知行
     按 12 档表计分从而高估整体水平。
 
-    属性已识别但等级读数缺失时，按 1 级（贡献 0）计入，与落盘时把 None 视作
-    1 级的口径一致。
+    等级相加只累加已识别的等级，缺失等级不贡献（保持旧的等级和口径）；概率
+    和值 / 冷却脂消耗把属性已识别但等级缺失的词条按 1 级（权重 0）计入，与
+    落盘时把 None 视作 1 级的口径一致。
     """
     recognized_levels = [
         None if stat_type is None else level
@@ -295,8 +295,8 @@ def _evaluate_high_level_treasure(
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
 
-    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
-    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    # 「和」还要求三个语义类型齐备：同类型重复（未使用预刻券时可能是正常
+    # 情况）不能顶替缺失类型，否则类型不齐的基质也会被算作通过
     if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
         return False, ""
 
@@ -436,8 +436,8 @@ def _evaluate_non_five_star_high_level(
                 list(range(len(STAT_SLOTS))) if all(original_slot_matches) else []
             )
 
-    # 「和」还要求三个语义类型齐备：无瑕基质必定有三个词条，缺词条时会有某个
-    # 类型空缺、另一个类型重复；不校验类型就会让缺词条的基质靠重复类型通过
+    # 「和」还要求三个语义类型齐备：同类型重复（未使用预刻券时可能是正常
+    # 情况）不能顶替缺失类型，否则类型不齐的基质也会被算作通过
     if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
         return False, ""
 
