@@ -1153,6 +1153,7 @@
                 v-model="soundEnabled"
                 color="primary"
                 density="comfortable"
+                :disabled="soundTogglePending"
                 hide-details
                 label="启用提示音"
               />
@@ -1372,6 +1373,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
+import { useSoundSettings } from '@/composables/useSoundSettings'
 import { useToast } from '@/composables/useToast'
 import { useUpdateMirrors } from '@/composables/useUpdateMirrors'
 import { clampNumber } from '@/utils/clamp'
@@ -1391,6 +1393,7 @@ const { isScanning, pollingEnabled } = useScanningStatus()
 const { mirrorOptions, flowOptions } = useUpdateMirrors()
 const statusPollingEnabled = ref(pollingEnabled)
 const configVersion = ref(0)
+const { soundEnabled, soundTogglePending, syncSoundEnabled } = useSoundSettings()
 
 type WindowSizeMode = 'default' | 'custom' | 'remember'
 
@@ -1482,7 +1485,6 @@ const sameTypeNonDowngradeFilter = ref(true)
 const redundantCleanupEnabled = ref(false)
 const redundantCleanupTrigger = ref<'scan_complete' | 'always'>('scan_complete')
 const redundantAction = ref('deprecate')
-const soundEnabled = ref(true)
 const soundVolume = ref(100)
 const startSoundEnabled = ref(true)
 const stopSoundEnabled = ref(true)
@@ -2010,7 +2012,7 @@ async function getConfig() {
   redundantCleanupEnabled.value = redundant_cleanup_enabled === true
   redundantCleanupTrigger.value = redundant_cleanup_trigger || 'scan_complete'
   redundantAction.value = redundant_action || 'deprecate'
-  soundEnabled.value = sound_enabled !== false
+  syncSoundEnabled(sound_enabled !== false)
   soundVolume.value = sound_volume ?? 100
   startSoundEnabled.value = start_sound_enabled !== false
   stopSoundEnabled.value = stop_sound_enabled !== false

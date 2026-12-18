@@ -1,9 +1,13 @@
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from endfield_essence_recognizer.api.routes.profiles import get_profile_manager
-from endfield_essence_recognizer.dependencies import get_user_setting_manager_dep
+from endfield_essence_recognizer.dependencies import (
+    get_audio_service,
+    get_user_setting_manager_dep,
+)
 from endfield_essence_recognizer.exceptions import ConfigVersionMismatchError
 from endfield_essence_recognizer.schemas.user_setting import UserSetting
+from endfield_essence_recognizer.services.audio_service import AudioService
 from endfield_essence_recognizer.services.profile_manager import ProfileManager
 from endfield_essence_recognizer.services.user_setting_manager import UserSettingManager
 
@@ -22,6 +26,7 @@ async def post_config(
     new_config: UserSetting = Body(),
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
     profile_manager: ProfileManager = Depends(get_profile_manager),
+    audio_service: AudioService = Depends(get_audio_service),
 ) -> UserSetting:
     """保存设置。
 
@@ -39,6 +44,8 @@ async def post_config(
     profile_manager.prune_custom_stat_refs(
         set(user_setting_manager.get_custom_stat_ids())
     )
+    if not user_setting_manager.get_user_setting_ref().sound_enabled:
+        audio_service.stop()
     return user_setting_manager.get_user_setting_ref()
 
 
@@ -46,6 +53,7 @@ async def post_config(
 async def reset_config(
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
     profile_manager: ProfileManager = Depends(get_profile_manager),
+    audio_service: AudioService = Depends(get_audio_service),
 ) -> UserSetting:
     """将所有设置重置为默认值。
 
@@ -54,4 +62,6 @@ async def reset_config(
     """
     user_setting_manager.reset_to_default()
     profile_manager.prune_custom_stat_refs(set())
+    if not user_setting_manager.get_user_setting_ref().sound_enabled:
+        audio_service.stop()
     return user_setting_manager.get_user_setting_ref()

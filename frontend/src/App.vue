@@ -61,58 +61,22 @@ import ToastHost from '@/components/ToastHost.vue'
 import UpdateDialogs from '@/components/UpdateDialogs.vue'
 import { useLogs } from '@/composables/useLogs'
 import { useProfilesEvents } from '@/composables/useProfilesEvents'
-import { useToast } from '@/composables/useToast'
+import { useSoundSettings } from '@/composables/useSoundSettings'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
 import { useStaticData } from '@/utils/gameData/staticData'
 
 const route = useRoute()
 const router = useRouter()
 const theme = useTheme()
-const toast = useToast()
+const {
+  soundEnabled,
+  soundSettingLoaded,
+  soundTogglePending,
+  fetchSoundEnabled,
+  toggleSoundEnabled,
+} = useSoundSettings()
 
 const drawer = ref<boolean | null>(null)
-const soundEnabled = ref(true)
-const soundSettingLoaded = ref(false)
-const soundTogglePending = ref(false)
-
-async function fetchSoundEnabled() {
-  try {
-    const response = await fetch('/api/config')
-    if (!response.ok) return
-    const result = await response.json()
-    soundEnabled.value = result.sound_enabled !== false
-  } catch (error) {
-    console.error('Failed to fetch sound setting:', error)
-  } finally {
-    soundSettingLoaded.value = true
-  }
-}
-
-async function toggleSoundEnabled() {
-  if (!soundSettingLoaded.value || soundTogglePending.value) return
-  const next = !soundEnabled.value
-  soundEnabled.value = next
-  soundTogglePending.value = true
-  try {
-    const response = await fetch('/api/audio/sound_enabled', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ enabled: next }),
-    })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    const result = await response.json()
-    soundEnabled.value = result.sound_enabled !== false
-  } catch (error: unknown) {
-    soundEnabled.value = !next
-    toast.reportError('切换提示音', error)
-  } finally {
-    soundTogglePending.value = false
-  }
-}
 
 /** 从路由元信息中提取导航图标（meta 中的值类型未知，需先收窄） */
 function getRouteIcon(routeItem: RouteRecordRaw): string {

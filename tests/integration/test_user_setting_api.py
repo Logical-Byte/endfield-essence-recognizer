@@ -1,10 +1,14 @@
 import json
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from endfield_essence_recognizer.api.routes.profiles import get_profile_manager
-from endfield_essence_recognizer.dependencies import get_user_setting_manager_dep
+from endfield_essence_recognizer.dependencies import (
+    get_audio_service,
+    get_user_setting_manager_dep,
+)
 from endfield_essence_recognizer.schemas.profile import TreasureMatrixEntry
 from endfield_essence_recognizer.server import app
 from endfield_essence_recognizer.services.profile_manager import ProfileManager
@@ -36,7 +40,12 @@ def test_profile_manager(tmp_path):
 
 
 @pytest.fixture
-def client(test_manager, test_profile_manager):
+def mock_audio_service():
+    return MagicMock()
+
+
+@pytest.fixture
+def client(test_manager, test_profile_manager, mock_audio_service):
     """Fixture for a FastAPI TestClient with overridden dependencies."""
 
     def override_get_user_setting_manager():
@@ -49,6 +58,7 @@ def client(test_manager, test_profile_manager):
         override_get_user_setting_manager
     )
     app.dependency_overrides[get_profile_manager] = override_get_profile_manager
+    app.dependency_overrides[get_audio_service] = lambda: mock_audio_service
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -83,6 +93,19 @@ def test_post_config(client, test_manager, test_settings_file):
     assert test_settings_file.exists()
     file_data = json.loads(test_settings_file.read_text(encoding="utf-8"))
     assert file_data["trash_weapon_ids"] == ["new_weapon_from_api"]
+
+
+def test_post_config_muting_stops_current_sound(client, mock_audio_service):
+    response = client.post("/api/config", json={"sound_enabled": False})
+    assert response.status_code == 200
+    assert response.json()["sound_enabled"] is False
+    mock_audio_service.stop.assert_called_once()
+
+
+def test_post_config_keeps_sound(client, mock_audio_service):
+    response = client.post("/api/config", json={"sound_enabled": True})
+    assert response.status_code == 200
+    mock_audio_service.stop.assert_not_called()
 
 
 def test_post_config_roundtrips_sum_threshold_bounds(client, test_settings_file):
