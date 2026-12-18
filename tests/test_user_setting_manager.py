@@ -368,6 +368,14 @@ def test_user_setting_schema_stability():
         "fix_page_flip_overscroll",
         "skip_locked_essence",
         "skip_deprecated_essence",
+        "sound_enabled",
+        "sound_volume",
+        "start_sound_enabled",
+        "stop_sound_enabled",
+        "complete_sound_enabled",
+        "start_sound",
+        "stop_sound",
+        "complete_sound",
         "window_size_mode",
         "window_width",
         "window_height",
@@ -390,9 +398,10 @@ def test_user_setting_schema_stability():
         f"新增字段: {actual_fields - expected_fields}\n"
         f"删除字段: {expected_fields - actual_fields}\n"
         f"请执行以下步骤：\n"
-        f"1. 更新 UserSetting._VERSION\n"
-        f"2. 在 migrate_from_old_version() 添加迁移逻辑\n"
-        f"3. 添加对应的迁移测试\n"
+        f"1. 查已有提交，确认本轮未发布 release 是否已经升级过 schema 版本\n"
+        f"2. 尚未升级：递增 UserSetting._VERSION 并新增迁移；已升级：把新字段默认值\n"
+        f"   补进本轮已有的迁移函数，不要重复递增版本号\n"
+        f"3. 迁移测试覆盖新增字段的默认值\n"
         f"4. 更新此测试的 expected_fields"
     )
 
@@ -603,6 +612,16 @@ def test_migration_sets_all_required_fields():
     assert migrated.non_five_star_high_level_sum_weighted_threshold == 12
     assert migrated.non_five_star_high_level_sum_grease_threshold == 180
 
+    # 同属 v11→v12 的提示音字段（默认开启、沿用原开始/停止音效）
+    assert migrated.sound_enabled is True
+    assert migrated.sound_volume == 100
+    assert migrated.start_sound_enabled is True
+    assert migrated.stop_sound_enabled is True
+    assert migrated.complete_sound_enabled is True
+    assert migrated.start_sound == "enable"
+    assert migrated.stop_sound == "disable"
+    assert migrated.complete_sound == "audio1"
+
 
 def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     """v11 → v12：严格开关默认关闭、相加方式默认按等级相加，既有设置不受影响。"""
@@ -623,6 +642,11 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.high_level_treasure_sum_weighted_threshold == 12
     assert migrated.high_level_treasure_sum_grease_threshold == 180
     assert migrated.non_five_star_high_level_sum_mode == "level"
+    assert migrated.sound_enabled is True
+    assert migrated.sound_volume == 100
+    assert migrated.start_sound == "enable"
+    assert migrated.stop_sound == "disable"
+    assert migrated.complete_sound == "audio1"
     # 既有设置原样保留
     assert migrated.high_level_treasure_match_mode == "only"
     assert migrated.high_level_treasure_only_check_skill is False

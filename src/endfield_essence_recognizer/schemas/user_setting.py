@@ -329,6 +329,23 @@ class UserSetting(BaseModel):
     skip_deprecated_essence: bool = False
     """是否在扫描前识别卡片的弃用角标，跳过已弃用的基质（不点击、不识别）。"""
 
+    sound_enabled: bool = True
+    """提示音总开关；关闭后包括抢单成功在内的所有提示音都不播放。"""
+    sound_volume: int = Field(default=100, ge=0, le=100)
+    """提示音音量（0~100）。"""
+    start_sound_enabled: bool = True
+    """是否播放任务开始提示音。"""
+    stop_sound_enabled: bool = True
+    """是否播放手动停止提示音。"""
+    complete_sound_enabled: bool = True
+    """是否播放基质扫描自然完成提示音。"""
+    start_sound: str = "enable"
+    """开始提示音：内置音频 id 或自定义 WAV 文件绝对路径。"""
+    stop_sound: str = "disable"
+    """手动停止提示音：内置音频 id 或自定义 WAV 文件绝对路径。"""
+    complete_sound: str = "audio1"
+    """任务完成提示音：内置音频 id 或自定义 WAV 文件绝对路径。"""
+
     window_size_mode: WindowSizeMode = WindowSizeMode.REMEMBER
     """启动窗口大小的来源：默认 / 自定义 / 记住上次关闭时的大小。"""
     window_width: int = Field(
@@ -534,10 +551,12 @@ class UserSetting(BaseModel):
 
     @staticmethod
     def _migrate_v11_to_v12(data: dict) -> None:
-        """v11 → v12: 添加「仅」模式的严格判定开关与「三项相加」的折算方式。
+        """v11 → v12: 添加「仅」模式的严格判定开关、「三项相加」的折算方式
+        与提示音设置。
 
         未发布前的同一次变更合并到同一个版本号：严格开关默认关闭（保持旧判定），
         相加方式默认按等级相加（保持旧行为），另两种折算的阈值给 +2/+2/+2 档默认值。
+        提示音字段默认开启并沿用原有开始/停止音效。
         """
         data.setdefault("high_level_treasure_only_require_all_entries", False)
         data.setdefault("non_five_star_high_level_only_require_all_entries", False)
@@ -547,6 +566,14 @@ class UserSetting(BaseModel):
         data.setdefault("non_five_star_high_level_sum_mode", "level")
         data.setdefault("non_five_star_high_level_sum_weighted_threshold", 12)
         data.setdefault("non_five_star_high_level_sum_grease_threshold", 180)
+        data.setdefault("sound_enabled", True)
+        data.setdefault("sound_volume", 100)
+        data.setdefault("start_sound_enabled", True)
+        data.setdefault("stop_sound_enabled", True)
+        data.setdefault("complete_sound_enabled", True)
+        data.setdefault("start_sound", "enable")
+        data.setdefault("stop_sound", "disable")
+        data.setdefault("complete_sound", "audio1")
 
     # 迁移函数映射表：版本号 -> 迁移函数
     # 使用 __func__ 提取底层函数，避免存储 staticmethod 对象（兼容性更好）
