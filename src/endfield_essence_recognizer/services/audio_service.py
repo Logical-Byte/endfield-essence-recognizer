@@ -92,7 +92,7 @@ def validate_wav_file(path: Path) -> str | None:
                 return "仅支持未压缩的 PCM WAV 文件"
             if reader.getsampwidth() not in _SUPPORTED_SAMPLE_WIDTHS:
                 return f"不支持的 WAV 采样位宽: {reader.getsampwidth()}"
-    except (wave.Error, OSError, EOFError):
+    except Exception:
         return "无法读取 WAV 文件"
     return None
 

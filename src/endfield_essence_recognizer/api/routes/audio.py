@@ -122,7 +122,11 @@ async def select_sound_file() -> dict[str, str | None]:
         return {"path": None, "message": dialog_error}
     if path is None:
         return {"path": None, "message": ""}
-    resolved_path, error = await asyncio.to_thread(resolve_custom_sound_path, path)
+    try:
+        resolved_path, error = await asyncio.to_thread(resolve_custom_sound_path, path)
+    except Exception:
+        logger.opt(exception=True).warning("校验所选音频失败")
+        return {"path": None, "message": "校验音频文件失败"}
     if resolved_path is None:
         return {"path": None, "message": error}
     return {"path": str(resolved_path), "message": ""}

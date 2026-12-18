@@ -120,6 +120,26 @@ def test_select_sound_file_rejects_non_wav_content(client, tmp_path):
     assert "WAV" in body["message"]
 
 
+def test_select_sound_file_rejects_malformed_chunk(client, tmp_path):
+    malformed = tmp_path / "malformed.wav"
+    malformed.write_bytes(
+        b"RIFF"
+        + (12).to_bytes(4, "little")
+        + b"WAVE"
+        + b"JUNK"
+        + (1000).to_bytes(4, "little")
+    )
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=(str(malformed), ""),
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["path"] is None
+    assert "WAV" in body["message"]
+
+
 def test_select_sound_file_cancelled(client):
     with patch(
         "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
