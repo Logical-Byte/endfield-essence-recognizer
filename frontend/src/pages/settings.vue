@@ -1849,9 +1849,9 @@ async function startPolling() {
 
 onMounted(async () => {
   await getConfig()
-  await startPolling()
-
+  // 先装 watcher，避免首轮武器数量请求等待期间改设置却不会保存
   watch(config, postConfig, { deep: true })
+  await startPolling()
 })
 </script>
 
