@@ -1520,12 +1520,6 @@ function isTypePartiallySelected(groupId: string): boolean {
   return selectedCount > 0 && selectedCount < weaponIds.length
 }
 
-/**
- * 把窗口宽高钳制到合法范围。
- *
- * 输入框清空时 v-model.number 给的是空字符串，此时回落默认值；输入 `0` 之类
- * 的越界值则钳到下限，不能当成「没填」而悄悄改回 1600×900。
- */
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
