@@ -247,6 +247,14 @@ class UserSettingManager:
             self.ensure_custom_stat_ids()
             self.save_user_setting()
 
+    def update_sound_enabled(self, enabled: bool) -> None:
+        """只修改并保存提示音总开关，避免整份配置回写覆盖其他设置。"""
+        with self._lock:
+            if self._user_setting.sound_enabled == enabled:
+                return
+            self._user_setting.sound_enabled = enabled
+            self.save_user_setting()
+
     def update_from_user_setting(self, other: UserSetting) -> None:
         """
         Update the in-memory UserSetting from another UserSetting instance
