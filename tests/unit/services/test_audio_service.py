@@ -200,11 +200,12 @@ def test_audio_service_prunes_old_cache_and_tmp_files(profile, tmp_path):
     stale_time = time.time() - 2 * 24 * 60 * 60
     os.utime(stale_tmp, (stale_time, stale_time))
 
-    service._prune_cache(keep=files[-1])
+    # 故意让 keep 成为最旧文件，验证当前音效不会被数量上限裁掉。
+    service._prune_cache(keep=files[0])
 
     remaining = list(cache_dir.glob("*.wav"))
     assert len(remaining) == 32
-    assert files[-1] in remaining
+    assert files[0] in remaining
     assert not stale_tmp.exists()
 
 
