@@ -262,6 +262,56 @@ def test_scanner_service_stop_during_completion_callback_skips_complete():
     audio_service.play_complete.assert_not_called()
 
 
+def test_scanner_service_play_start_failure_does_not_block_scan():
+    """开始音异常不应阻断扫描线程启动，也不应污染后续启动。"""
+    audio_service = MagicMock()
+    audio_service.play_start.side_effect = RuntimeError("boom")
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
+    second_scanner = MagicMock(spec=ScannerEngine)
+    second_started = threading.Event()
+    second_scanner.execute.side_effect = lambda stop_event: second_started.set()
+    service.start_scan(scanner_factory=lambda: second_scanner)
+    assert second_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
+
+def test_scanner_service_stop_after_completion_claim_does_not_play_stop():
+    """完成音已被线程认领后，再调 stop_scan 不应播放停止音。"""
+    audio_service = MagicMock()
+    complete_started = threading.Event()
+    complete_finished = threading.Event()
+    release_complete = threading.Event()
+
+    def fake_play_complete():
+        complete_started.set()
+        release_complete.wait()
+        complete_finished.set()
+
+    audio_service.play_complete.side_effect = fake_play_complete
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    scanner.execute.side_effect = lambda stop_event: None
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert complete_started.wait(timeout=1.0)
+    service.stop_scan()
+    audio_service.play_stop.assert_not_called()
+    release_complete.set()
+    assert complete_finished.wait(timeout=1.0)
+
+
 def test_scanner_service_single_recognition_does_not_play_complete():
     """单次识别自然结束时不播放完成音。"""
     audio_service = MagicMock()
