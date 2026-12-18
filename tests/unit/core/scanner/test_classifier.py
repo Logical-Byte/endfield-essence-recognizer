@@ -1016,7 +1016,11 @@ def test_non_five_star_sum_mode_uses_own_settings(
     setting.non_five_star_separate_high_level_settings = True
     setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
     setting.non_five_star_high_level_sum_mode = SumMode.GREASE
+    setting.non_five_star_high_level_sum_threshold = 7
+    setting.non_five_star_high_level_sum_weighted_threshold = 13
     setting.non_five_star_high_level_sum_grease_threshold = 180
+    # +2/+2/+2：等级和 6（阈值 7 不过）、概率和值 12.5（阈值 13 不过）、
+    # 冷却脂 180（阈值 180 通过），只有选中 GREASE 折算才能判为宝藏。
     essence = _make_essence(
         ["A", "B", "C"], _FULL_TYPES, [2, 2, 2], rarity=RarityLabel.FOUR
     )
@@ -1036,7 +1040,11 @@ def test_non_five_star_weighted_sum_mode_reports_info(
     setting.non_five_star_separate_high_level_settings = True
     setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
     setting.non_five_star_high_level_sum_mode = SumMode.WEIGHTED
+    setting.non_five_star_high_level_sum_threshold = 7
     setting.non_five_star_high_level_sum_weighted_threshold = 12
+    setting.non_five_star_high_level_sum_grease_threshold = 181
+    # +2/+2/+2：等级和 6（阈值 7 不过）、概率和值 12.5（阈值 12 通过）、
+    # 冷却脂 180（阈值 181 不过），只有选中 WEIGHTED 折算才能判为宝藏。
     essence = _make_essence(
         ["A", "B", "C"], _FULL_TYPES, [2, 2, 2], rarity=RarityLabel.FOUR
     )
@@ -1053,6 +1061,9 @@ def test_non_five_star_sum_mode_inherits_without_separate_settings(
 ):
     """未开启区分设置时，非无瑕基质沿用无瑕的相加方式与阈值。"""
     setting = _enable_sum_mode(default_settings, SumMode.GREASE)
+    setting.high_level_treasure_sum_threshold = 7
+    setting.high_level_treasure_sum_weighted_threshold = 13
+    setting.high_level_treasure_sum_grease_threshold = 180
     setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
     setting.non_five_star_separate_high_level_settings = False
     essence = _make_essence(
