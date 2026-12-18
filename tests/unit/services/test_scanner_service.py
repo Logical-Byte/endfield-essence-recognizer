@@ -2,6 +2,10 @@ import threading
 import time
 from unittest.mock import MagicMock
 
+from endfield_essence_recognizer.core.scanner.engine import (
+    OneTimeRecognitionEngine,
+    ScannerEngine,
+)
 from endfield_essence_recognizer.services.scanner_service import ScannerService
 
 
@@ -139,3 +143,73 @@ def test_scanner_service_does_not_start_while_stopping():
     stopper.join(timeout=1.0)
     assert not stopper.is_alive()
     assert not service.is_running()
+
+
+def _wait_until_not_running(service: ScannerService) -> None:
+    deadline = time.monotonic() + 2.0
+    while service.is_running() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not service.is_running()
+
+
+def test_scanner_service_plays_start_and_complete_for_natural_finish():
+    """基质扫描自然跑完：播放开始音与完成音，不播放停止音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
+    audio_service.play_start.assert_called_once()
+    audio_service.play_complete.assert_called_once()
+    audio_service.play_stop.assert_not_called()
+
+
+def test_scanner_service_manual_stop_plays_stop_instead_of_complete():
+    """手动停止：只播放停止音，不播放完成音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+        stop_event.wait()
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    service.stop_scan()
+
+    audio_service.play_start.assert_called_once()
+    audio_service.play_stop.assert_called_once()
+    audio_service.play_complete.assert_not_called()
+
+
+def test_scanner_service_single_recognition_does_not_play_complete():
+    """单次识别自然结束时不播放完成音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    engine = MagicMock(spec=OneTimeRecognitionEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+
+    engine.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: engine)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
+    audio_service.play_start.assert_called_once()
+    audio_service.play_complete.assert_not_called()

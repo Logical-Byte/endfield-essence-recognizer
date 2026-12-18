@@ -109,6 +109,11 @@ class ScannerService:
             self._stop_event.clear()
             scanner = scanner_factory()
             self._current_engine = scanner
+            from endfield_essence_recognizer.core.scanner.engine import (
+                ScannerEngine,
+            )
+
+            is_essence_scan = isinstance(scanner, ScannerEngine)
 
             def wrapped_execute():
                 """包装执行逻辑，在完成后触发同步"""
@@ -117,9 +122,18 @@ class ScannerService:
                 try:
                     scanner.execute(self._stop_event)
                 finally:
+                    manually_stopped = self._stop_event.is_set()
                     # 扫描完成后保存数据并同步（无论是正常完成还是被中断）
                     # 使用保存的引擎引用，而不是 self._current_engine
                     self._on_scan_complete(engine_ref)
+                    # 只有基质扫描自然跑完才播放完成音；手动停止由 stop_scan
+                    # 播放停止音，避免两个提示音连续打架。
+                    if (
+                        not manually_stopped
+                        and is_essence_scan
+                        and self._audio_service
+                    ):
+                        self._audio_service.play_complete()
                     # 线程退出后复位停止状态。手动停止后紧接着的冗余清理会
                     # 清除停止事件继续运行，停止标记必须在线程真正结束时复位，
                     # 否则 is_running 会永远为 True、后续扫描被拒。
@@ -138,7 +152,7 @@ class ScannerService:
             self._thread.start()
 
             if self._audio_service:
-                self._audio_service.play_enable()
+                self._audio_service.play_start()
 
     def _on_scan_complete(self, engine: AutomationEngine) -> None:
         """扫描完成后的回调，保存数据并触发同步
@@ -231,7 +245,7 @@ class ScannerService:
             self._stopping = False
 
         if self._audio_service:
-            self._audio_service.play_disable()
+            self._audio_service.play_stop()
 
     def is_running(self) -> bool:
         """
