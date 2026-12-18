@@ -124,7 +124,6 @@ class ScannerService:
                     scanner.execute(self._stop_event)
                     completed_normally = True
                 finally:
-                    manually_stopped = self._stop_event.is_set()
                     # 扫描完成后保存数据并同步（无论是正常完成还是被中断）
                     # 使用保存的引擎引用，而不是 self._current_engine
                     self._on_scan_complete(engine_ref)
@@ -132,7 +131,7 @@ class ScannerService:
                     # 播放停止音，异常退出也不播放，避免两个提示音连续打架。
                     if (
                         completed_normally
-                        and not manually_stopped
+                        and not self._stop_event.is_set()
                         and is_essence_scan
                         and self._audio_service
                     ):
@@ -152,10 +151,9 @@ class ScannerService:
                 name="ScannerThread",
             )
             logger.debug("Starting scanner thread.")
-            self._thread.start()
-
             if self._audio_service:
                 self._audio_service.play_start()
+            self._thread.start()
 
     def _on_scan_complete(self, engine: AutomationEngine) -> None:
         """扫描完成后的回调，保存数据并触发同步
@@ -233,6 +231,9 @@ class ScannerService:
             self._stop_event.set()
             thread_to_join = self._thread
 
+        if self._audio_service:
+            self._audio_service.play_stop()
+
         # 在锁外等待线程结束，避免死锁
         if thread_to_join is not None:
             thread_to_join.join(timeout=5.0)
@@ -246,9 +247,6 @@ class ScannerService:
                 self._thread = None
                 self._current_engine = None
             self._stopping = False
-
-        if self._audio_service:
-            self._audio_service.play_stop()
 
     def is_running(self) -> bool:
         """

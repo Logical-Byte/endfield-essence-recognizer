@@ -1,6 +1,6 @@
 import threading
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -175,6 +175,28 @@ def test_scanner_service_plays_start_and_complete_for_natural_finish():
     audio_service.play_stop.assert_not_called()
 
 
+def test_scanner_service_plays_start_before_worker_executes():
+    """开始提示音应先于工作线程执行。"""
+    events: list[str] = []
+    audio_service = MagicMock()
+    audio_service.play_start.side_effect = lambda: events.append("start")
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+        events.append("execute")
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
+    assert events.index("start") < events.index("execute")
+
+
 def test_scanner_service_manual_stop_plays_stop_instead_of_complete():
     """手动停止：只播放停止音，不播放完成音。"""
     audio_service = MagicMock()
@@ -194,6 +216,49 @@ def test_scanner_service_manual_stop_plays_stop_instead_of_complete():
 
     audio_service.play_start.assert_called_once()
     audio_service.play_stop.assert_called_once()
+    audio_service.play_complete.assert_not_called()
+
+
+def test_scanner_service_plays_stop_even_if_worker_join_times_out():
+    """join 超时也应播放停止音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+    release_worker = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+        release_worker.wait()
+
+    scanner.execute.side_effect = mock_execute
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    with patch.object(threading.Thread, "join", return_value=None):
+        service.stop_scan()
+    audio_service.play_stop.assert_called_once()
+    release_worker.set()
+    _wait_until_not_running(service)
+
+
+def test_scanner_service_stop_during_completion_callback_skips_complete():
+    """同步回调期间收到停止请求时，不应再播放完成音。"""
+    audio_service = MagicMock()
+    service = ScannerService(audio_service=audio_service)
+    scanner = MagicMock(spec=ScannerEngine)
+    execute_started = threading.Event()
+
+    def mock_execute(stop_event):
+        execute_started.set()
+
+    scanner.execute.side_effect = mock_execute
+    service._on_scan_complete = lambda _engine: service._stop_event.set()
+
+    service.start_scan(scanner_factory=lambda: scanner)
+    assert execute_started.wait(timeout=1.0)
+    _wait_until_not_running(service)
+
     audio_service.play_complete.assert_not_called()
 
 
