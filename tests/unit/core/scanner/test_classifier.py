@@ -794,6 +794,60 @@ def test_sum_mode_grease_ignores_rows_without_recognized_stat(
     assert result.quality == EssenceQuality.TRASH
 
 
+def test_sum_mode_info_skips_stat_without_recognized_type(
+    mock_static_game_data, default_settings
+):
+    """属性未识别的行不计入合计，也不能出现在命中明细里。"""
+    setting = _enable_sum_mode(default_settings, SumMode.LEVEL)
+    setting.high_level_treasure_sum_threshold = 6
+    setting.high_level_treasure_attribute_threshold = 3
+    setting.high_level_treasure_secondary_threshold = 3
+    setting.high_level_treasure_skill_threshold = 3
+
+    result = classify_essence(
+        _make_essence(
+            ["A", "B", "unknown"],
+            [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+            [6, 2, 6],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+    assert "unknown+6" not in result.high_level_info
+    assert "A+6" in result.high_level_info
+
+
+def test_non_five_star_sum_mode_info_skips_stat_without_recognized_type(
+    mock_static_game_data, default_settings
+):
+    """非无瑕独立设置的三项相加同样不把类型未知的行写进命中明细。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
+    setting.non_five_star_high_level_sum_mode = SumMode.LEVEL
+    setting.non_five_star_high_level_sum_threshold = 6
+
+    result = classify_essence(
+        _make_essence(
+            ["A", "B", "unknown"],
+            [StatType.ATTRIBUTE, StatType.SECONDARY, None],
+            [6, 2, 6],
+            rarity=RarityLabel.FOUR,
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+    assert "unknown+6" not in result.high_level_info
+    assert "A+6" in result.high_level_info
+
+
 def test_non_five_star_sum_mode_uses_own_settings(
     mock_static_game_data, default_settings
 ):

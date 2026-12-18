@@ -211,8 +211,10 @@ def _evaluate_high_level_treasure(
         sum_mode = setting.high_level_treasure_sum_mode
         present_indexes = [
             i
-            for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
-            if stat_id is not None and level is not None
+            for i, (stat_id, stat_type, level) in enumerate(
+                zip(stats, stat_types, levels, strict=True)
+            )
+            if stat_id is not None and stat_type is not None and level is not None
         ]
         total = _sum_high_level_total(levels, stat_types, sum_mode)
         if total < _resolve_sum_threshold(
@@ -360,8 +362,10 @@ def _evaluate_non_five_star_high_level(
     if mode == TreasureMatchMode.SUM:
         present_indexes = [
             i
-            for i, (stat_id, level) in enumerate(zip(stats, levels, strict=True))
-            if stat_id is not None and level is not None
+            for i, (stat_id, stat_type, level) in enumerate(
+                zip(stats, stat_types, levels, strict=True)
+            )
+            if stat_id is not None and stat_type is not None and level is not None
         ]
         total = _sum_high_level_total(levels, stat_types, sum_mode)
         if total < _resolve_sum_threshold(
