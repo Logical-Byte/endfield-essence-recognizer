@@ -226,6 +226,7 @@
                   class="flex-grow-0"
                   color="primary"
                   density="compact"
+                  :disabled="!highLevelTreasureEnabled"
                   hide-details
                   inline
                   label="折算方式"
@@ -238,6 +239,7 @@
                   v-if="highLevelTreasureSumMode === 'level'"
                   v-model.number="highLevelTreasureSumThreshold"
                   density="compact"
+                  :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项等级和 ≥"
                   :max="15"
@@ -250,6 +252,7 @@
                   v-if="highLevelTreasureSumMode === 'weighted'"
                   v-model.number="highLevelTreasureSumWeightedThreshold"
                   density="compact"
+                  :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项概率和值 ≥"
                   :max="177"
@@ -262,6 +265,7 @@
                   v-if="highLevelTreasureSumMode === 'grease'"
                   v-model.number="highLevelTreasureSumGreaseThreshold"
                   density="compact"
+                  :disabled="!highLevelTreasureEnabled"
                   hide-details
                   label="三项冷却脂消耗 ≥"
                   :max="2240"
