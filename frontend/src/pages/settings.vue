@@ -1150,12 +1150,13 @@
           <v-row class="my-4">
             <v-col cols="12" md="6">
               <v-switch
-                v-model="soundEnabled"
                 color="primary"
                 density="comfortable"
-                :disabled="soundTogglePending"
+                :disabled="!soundSettingLoaded || soundTogglePending"
                 hide-details
                 label="启用提示音"
+                :model-value="soundEnabled"
+                @update:model-value="onSoundEnabledChange"
               />
             </v-col>
             <v-col cols="12" md="6">
@@ -1393,7 +1394,13 @@ const { isScanning, pollingEnabled } = useScanningStatus()
 const { mirrorOptions, flowOptions } = useUpdateMirrors()
 const statusPollingEnabled = ref(pollingEnabled)
 const configVersion = ref(0)
-const { soundEnabled, soundTogglePending, syncSoundEnabled } = useSoundSettings()
+const {
+  soundEnabled,
+  soundSettingLoaded,
+  soundTogglePending,
+  syncSoundEnabled,
+  updateSoundEnabled,
+} = useSoundSettings()
 
 type WindowSizeMode = 'default' | 'custom' | 'remember'
 
@@ -1758,6 +1765,11 @@ function applyCustomSound(event: SoundEvent, path: string) {
   }
 }
 
+function onSoundEnabledChange(value: boolean | null) {
+  if (value === null) return
+  void updateSoundEnabled(value)
+}
+
 async function previewSound(event: SoundEvent, sound: string) {
   try {
     const response = await fetch('/api/audio/preview', {
@@ -1866,7 +1878,6 @@ const config = computed(() => {
     redundant_cleanup_enabled: redundantCleanupEnabled.value,
     redundant_cleanup_trigger: redundantCleanupTrigger.value,
     redundant_action: redundantAction.value,
-    sound_enabled: soundEnabled.value,
     sound_volume: clampNumber(soundVolume.value, 0, 100, 100),
     start_sound_enabled: startSoundEnabled.value,
     stop_sound_enabled: stopSoundEnabled.value,
@@ -2061,7 +2072,7 @@ async function postConfig() {
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(config.value),
+    body: JSON.stringify({ ...config.value, sound_enabled: soundEnabled.value }),
   })
 }
 
