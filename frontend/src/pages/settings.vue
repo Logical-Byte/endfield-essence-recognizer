@@ -1,6 +1,6 @@
 <template>
   <v-container>
-    <v-expansion-panels color="primary-darken-1" :model-value="[0, 1, 2, 3, 4]" multiple>
+    <v-expansion-panels color="primary-darken-1" :model-value="[0, 1, 2, 3, 4, 5]" multiple>
       <!-- Panel 0: 武器基质预设 -->
       <v-expansion-panel :value="0">
         <v-expansion-panel-title>武器基质预设</v-expansion-panel-title>
@@ -1142,6 +1142,169 @@
           </v-alert>
         </v-expansion-panel-text>
       </v-expansion-panel>
+
+      <!-- Panel 5: 声音设置 -->
+      <v-expansion-panel :value="5">
+        <v-expansion-panel-title>声音设置</v-expansion-panel-title>
+        <v-expansion-panel-text>
+          <v-row class="my-4">
+            <v-col cols="12" md="6">
+              <v-switch
+                v-model="soundEnabled"
+                color="primary"
+                density="comfortable"
+                hide-details
+                label="启用提示音"
+              />
+            </v-col>
+            <v-col cols="12" md="6">
+              <div class="d-flex align-center">
+                <v-icon class="mr-2">mdi-volume-high</v-icon>
+                <v-slider
+                  v-model="soundVolume"
+                  class="flex-grow-1"
+                  color="primary"
+                  hide-details
+                  :max="100"
+                  :min="0"
+                  :step="5"
+                  thumb-label
+                />
+                <span class="ms-2 text-medium-emphasis">{{ soundVolume }}%</span>
+              </div>
+            </v-col>
+          </v-row>
+          <v-alert border="start" class="mb-4" type="info" variant="tonal">
+            关闭总开关后所有提示音都会静音（包括抢单成功）；试音同样遵循总开关、音量与对应事件开关。
+          </v-alert>
+
+          <h3>开始提示音</h3>
+          <v-row class="my-2 align-center">
+            <v-col cols="12" md="3">
+              <v-switch
+                v-model="startSoundEnabled"
+                color="primary"
+                density="comfortable"
+                hide-details
+                label="启用开始提示音"
+              />
+            </v-col>
+            <v-col cols="12" md="5">
+              <v-select
+                v-model="startSound"
+                density="comfortable"
+                hide-details
+                :items="buildSoundOptions(startSound)"
+                label="开始提示音"
+                variant="outlined"
+              />
+              <div v-if="isCustomSound(startSound)" class="text-caption text-medium-emphasis">
+                {{ startSound }}
+              </div>
+            </v-col>
+            <v-col class="d-flex ga-2" cols="12" md="4">
+              <v-btn
+                prepend-icon="mdi-folder-open"
+                variant="tonal"
+                @click="chooseCustomSound('start')"
+              >
+                自定义 WAV
+              </v-btn>
+              <v-btn
+                prepend-icon="mdi-play"
+                variant="tonal"
+                @click="previewSound('start', startSound)"
+              >
+                试音
+              </v-btn>
+            </v-col>
+          </v-row>
+
+          <h3>停止提示音</h3>
+          <v-row class="my-2 align-center">
+            <v-col cols="12" md="3">
+              <v-switch
+                v-model="stopSoundEnabled"
+                color="primary"
+                density="comfortable"
+                hide-details
+                label="启用停止提示音"
+              />
+            </v-col>
+            <v-col cols="12" md="5">
+              <v-select
+                v-model="stopSound"
+                density="comfortable"
+                hide-details
+                :items="buildSoundOptions(stopSound)"
+                label="停止提示音"
+                variant="outlined"
+              />
+              <div v-if="isCustomSound(stopSound)" class="text-caption text-medium-emphasis">
+                {{ stopSound }}
+              </div>
+            </v-col>
+            <v-col class="d-flex ga-2" cols="12" md="4">
+              <v-btn
+                prepend-icon="mdi-folder-open"
+                variant="tonal"
+                @click="chooseCustomSound('stop')"
+              >
+                自定义 WAV
+              </v-btn>
+              <v-btn
+                prepend-icon="mdi-play"
+                variant="tonal"
+                @click="previewSound('stop', stopSound)"
+              >
+                试音
+              </v-btn>
+            </v-col>
+          </v-row>
+
+          <h3>任务完成提示音</h3>
+          <v-row class="my-2 align-center">
+            <v-col cols="12" md="3">
+              <v-switch
+                v-model="completeSoundEnabled"
+                color="primary"
+                density="comfortable"
+                hide-details
+                label="启用完成提示音"
+              />
+            </v-col>
+            <v-col cols="12" md="5">
+              <v-select
+                v-model="completeSound"
+                density="comfortable"
+                hide-details
+                :items="buildSoundOptions(completeSound)"
+                label="任务完成提示音"
+                variant="outlined"
+              />
+              <div v-if="isCustomSound(completeSound)" class="text-caption text-medium-emphasis">
+                {{ completeSound }}
+              </div>
+            </v-col>
+            <v-col class="d-flex ga-2" cols="12" md="4">
+              <v-btn
+                prepend-icon="mdi-folder-open"
+                variant="tonal"
+                @click="chooseCustomSound('complete')"
+              >
+                自定义 WAV
+              </v-btn>
+              <v-btn
+                prepend-icon="mdi-play"
+                variant="tonal"
+                @click="previewSound('complete', completeSound)"
+              >
+                试音
+              </v-btn>
+            </v-col>
+          </v-row>
+        </v-expansion-panel-text>
+      </v-expansion-panel>
     </v-expansion-panels>
     <v-card class="mt-4" variant="outlined">
       <v-card-text class="text-center text-caption text-medium-emphasis">
@@ -1319,6 +1482,24 @@ const sameTypeNonDowngradeFilter = ref(true)
 const redundantCleanupEnabled = ref(false)
 const redundantCleanupTrigger = ref<'scan_complete' | 'always'>('scan_complete')
 const redundantAction = ref('deprecate')
+const soundEnabled = ref(true)
+const soundVolume = ref(100)
+const startSoundEnabled = ref(true)
+const stopSoundEnabled = ref(true)
+const completeSoundEnabled = ref(true)
+const startSound = ref('enable')
+const stopSound = ref('disable')
+const completeSound = ref('audio1')
+const builtinSounds = ref<string[]>([
+  'enable',
+  'disable',
+  'audio1',
+  'audio2',
+  'audio3',
+  'audio4',
+  'audio5',
+  'audio6',
+])
 const updateFlow = ref('github')
 const updateGithubMirror = ref('github')
 const updateProxyEnabled = ref(false)
@@ -1520,6 +1701,86 @@ function isTypePartiallySelected(groupId: string): boolean {
   return selectedCount > 0 && selectedCount < weaponIds.length
 }
 
+type SoundEvent = 'start' | 'stop' | 'complete'
+
+function isCustomSound(sound: string): boolean {
+  return !builtinSounds.value.includes(sound)
+}
+
+function buildSoundOptions(current: string) {
+  const options = builtinSounds.value.map((soundId) => ({ title: soundId, value: soundId }))
+  if (current && !builtinSounds.value.includes(current)) {
+    const fileName = current.split(/[\\/]/).pop() || current
+    options.push({ title: `自定义：${fileName}`, value: current })
+  }
+  return options
+}
+
+async function loadBuiltinSounds() {
+  try {
+    const response = await fetch('/api/audio/builtin')
+    if (!response.ok) return
+    const result = await response.json()
+    if (Array.isArray(result.ids)) {
+      builtinSounds.value = result.ids
+    }
+  } catch (error) {
+    console.error('Failed to fetch builtin sounds:', error)
+  }
+}
+
+async function chooseCustomSound(event: SoundEvent) {
+  try {
+    const response = await fetch('/api/audio/select_file', { method: 'POST' })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    const result = await response.json()
+    if (typeof result.path !== 'string' || !result.path) return
+    applyCustomSound(event, result.path)
+  } catch (error: unknown) {
+    useToast().reportError('选择自定义音频', error)
+  }
+}
+
+function applyCustomSound(event: SoundEvent, path: string) {
+  if (event === 'start') {
+    startSound.value = path
+  } else if (event === 'stop') {
+    stopSound.value = path
+  } else {
+    completeSound.value = path
+  }
+}
+
+async function previewSound(event: SoundEvent, sound: string) {
+  try {
+    const response = await fetch('/api/audio/preview', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ event, sound }),
+    })
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`
+      try {
+        const body = await response.json()
+        detail = body?.detail ?? detail
+      } catch {
+        // 响应体不是 JSON 时保留状态码
+      }
+      throw new Error(detail)
+    }
+    const result = await response.json()
+    if (!result.played) {
+      useToast().info(result.message || '无法试音')
+    }
+  } catch (error: unknown) {
+    useToast().reportError('试音失败', error)
+  }
+}
+
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
@@ -1600,6 +1861,14 @@ const config = computed(() => {
     redundant_cleanup_enabled: redundantCleanupEnabled.value,
     redundant_cleanup_trigger: redundantCleanupTrigger.value,
     redundant_action: redundantAction.value,
+    sound_enabled: soundEnabled.value,
+    sound_volume: clampNumber(soundVolume.value, 0, 100, 100),
+    start_sound_enabled: startSoundEnabled.value,
+    stop_sound_enabled: stopSoundEnabled.value,
+    complete_sound_enabled: completeSoundEnabled.value,
+    start_sound: startSound.value || 'enable',
+    stop_sound: stopSound.value || 'disable',
+    complete_sound: completeSound.value || 'audio1',
     update_mirror: updateGithubMirror.value,
     update_flow: updateFlow.value,
     update_github_mirror: updateGithubMirror.value,
@@ -1665,6 +1934,14 @@ async function getConfig() {
     redundant_cleanup_enabled,
     redundant_cleanup_trigger,
     redundant_action,
+    sound_enabled,
+    sound_volume,
+    start_sound_enabled,
+    stop_sound_enabled,
+    complete_sound_enabled,
+    start_sound,
+    stop_sound,
+    complete_sound,
     update_flow,
     update_github_mirror,
     update_mirror,
@@ -1730,6 +2007,14 @@ async function getConfig() {
   redundantCleanupEnabled.value = redundant_cleanup_enabled === true
   redundantCleanupTrigger.value = redundant_cleanup_trigger || 'scan_complete'
   redundantAction.value = redundant_action || 'deprecate'
+  soundEnabled.value = sound_enabled !== false
+  soundVolume.value = sound_volume ?? 100
+  startSoundEnabled.value = start_sound_enabled !== false
+  stopSoundEnabled.value = stop_sound_enabled !== false
+  completeSoundEnabled.value = complete_sound_enabled !== false
+  startSound.value = start_sound || 'enable'
+  stopSound.value = stop_sound || 'disable'
+  completeSound.value = complete_sound || 'audio1'
   updateFlow.value = normalizeUpdateFlow(update_flow, update_mirror)
   updateGithubMirror.value = update_github_mirror || getLegacyGithubMirror(update_mirror)
   updateMirrorChyanResId.value = update_mirrorchyan_res_id || ''
@@ -1848,7 +2133,7 @@ async function startPolling() {
 }
 
 onMounted(async () => {
-  await getConfig()
+  await Promise.all([loadBuiltinSounds(), getConfig()])
   // 先装 watcher，避免首轮武器数量请求等待期间改设置却不会保存
   watch(config, postConfig, { deep: true })
   await startPolling()
