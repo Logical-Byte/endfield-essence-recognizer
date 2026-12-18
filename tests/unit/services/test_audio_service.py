@@ -1,6 +1,8 @@
 import array
 import importlib.resources
+import os
 import sys
+import time
 import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +20,7 @@ from endfield_essence_recognizer.services.audio_service import (  # noqa: E402
     SoundEvent,
     SoundResource,
     build_audio_service_profile,
+    validate_wav_file,
 )
 
 WINSOUND_PATH = "endfield_essence_recognizer.services.audio_service.winsound"
@@ -169,6 +172,40 @@ def test_audio_service_volume_zero_is_silent(mock_winsound, profile, tmp_path):
     service, _setting = make_service(profile, tmp_path, sound_volume=0)
     service.play_start()
     mock_winsound.PlaySound.assert_not_called()
+
+
+def test_audio_service_rebuilds_corrupt_cached_wav(profile, tmp_path):
+    service, _setting = make_service(profile, tmp_path, sound_volume=50)
+    scaled = service._scaled_wav(tmp_path / "enable.wav", 50)
+    assert scaled is not None
+    scaled.write_bytes(b"corrupt cache")
+    rebuilt = service._scaled_wav(tmp_path / "enable.wav", 50)
+    assert rebuilt == scaled
+    assert validate_wav_file(rebuilt) is None
+
+
+def test_audio_service_prunes_old_cache_and_tmp_files(profile, tmp_path):
+    service, _setting = make_service(profile, tmp_path)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    files: list[Path] = []
+    for index in range(40):
+        path = cache_dir / f"{index}.wav"
+        write_test_wav(path)
+        timestamp = 1000.0 + index
+        os.utime(path, (timestamp, timestamp))
+        files.append(path)
+    stale_tmp = cache_dir / ".stale.tmp"
+    stale_tmp.write_bytes(b"x")
+    stale_time = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale_tmp, (stale_time, stale_time))
+
+    service._prune_cache(keep=files[-1])
+
+    remaining = list(cache_dir.glob("*.wav"))
+    assert len(remaining) == 32
+    assert files[-1] in remaining
+    assert not stale_tmp.exists()
 
 
 @patch(WINSOUND_PATH)

@@ -99,7 +99,7 @@ def test_set_sound_enabled_reports_save_failure(
 def test_select_sound_file(client, valid_wav):
     with patch(
         "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
-        return_value=str(valid_wav),
+        return_value=(str(valid_wav), ""),
     ):
         response = client.post("/api/audio/select_file")
     assert response.status_code == 200
@@ -111,7 +111,7 @@ def test_select_sound_file_rejects_non_wav_content(client, tmp_path):
     invalid.write_text("not a wav file", encoding="utf-8")
     with patch(
         "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
-        return_value=str(invalid),
+        return_value=(str(invalid), ""),
     ):
         response = client.post("/api/audio/select_file")
     assert response.status_code == 200
@@ -123,8 +123,44 @@ def test_select_sound_file_rejects_non_wav_content(client, tmp_path):
 def test_select_sound_file_cancelled(client):
     with patch(
         "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
-        return_value=None,
+        return_value=(None, ""),
     ):
         response = client.post("/api/audio/select_file")
     assert response.status_code == 200
     assert response.json() == {"path": None, "message": ""}
+
+
+def test_select_sound_file_rejects_non_wav_extension(client, valid_wav, tmp_path):
+    disguised = tmp_path / "tune.mp3"
+    disguised.write_bytes(valid_wav.read_bytes())
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=(str(disguised), ""),
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["path"] is None
+    assert ".wav" in body["message"]
+
+
+def test_select_sound_file_rejects_network_path(client):
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=(r"\\server\share\sound.wav", ""),
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["path"] is None
+    assert "本地磁盘" in body["message"]
+
+
+def test_select_sound_file_reports_dialog_error(client):
+    with patch(
+        "endfield_essence_recognizer.api.routes.audio._pick_wav_file",
+        return_value=(None, "打开文件选择框失败"),
+    ):
+        response = client.post("/api/audio/select_file")
+    assert response.status_code == 200
+    assert response.json() == {"path": None, "message": "打开文件选择框失败"}

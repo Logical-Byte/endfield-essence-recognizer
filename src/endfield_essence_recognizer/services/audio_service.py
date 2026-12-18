@@ -9,6 +9,7 @@ so no extra audio dependency is required.
 from __future__ import annotations
 
 import array
+import ctypes
 import hashlib
 import importlib.resources
 import importlib.resources.abc as importlib_abc
@@ -16,6 +17,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import wave
 import winsound
 from dataclasses import dataclass
@@ -95,13 +97,50 @@ def validate_wav_file(path: Path) -> str | None:
     return None
 
 
+def resolve_custom_sound_path(sound: str) -> tuple[Path | None, str]:
+    """校验自定义提示音路径，返回 (路径, 错误信息)。
+
+    只接受本地磁盘上扩展名为 .wav 的未压缩 PCM WAV 文件；在任何
+    文件系统访问前先拒绝 UNC、设备路径和网络映射盘。
+    """
+    try:
+        path = Path(sound)
+    except (TypeError, ValueError):
+        return None, "无效的音频路径"
+    if not path.is_absolute():
+        return None, "请选择本地 WAV 文件"
+    if not _is_local_drive_path(path):
+        return None, "仅支持本地磁盘上的 WAV 文件"
+    if path.suffix.lower() != ".wav":
+        return None, "仅支持 .wav 文件"
+    try:
+        if not path.is_file():
+            return None, "音频文件不存在"
+    except OSError:
+        return None, "无法访问音频文件"
+    error = validate_wav_file(path)
+    if error is not None:
+        return None, error
+    return path, ""
+
+
 def _is_local_drive_path(path: Path) -> bool:
     """只接受本地盘符路径，拒绝 UNC、设备路径等网络路径。"""
     text = str(path)
     if text.startswith(("\\\\", "//")):
         return False
     drive = path.drive
-    return len(drive) == 2 and drive[0].isalpha() and drive[1] == ":"
+    if len(drive) != 2 or not drive[0].isalpha() or drive[1] != ":":
+        return False
+    if os.name == "nt":
+        try:
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(f"{drive}\\")
+        except Exception:
+            return False
+        # DRIVE_REMOTE = 4：拒绝映射的网络驱动器。
+        if drive_type == 4:
+            return False
+    return True
 
 
 def _scale_wav_file(source: Path, target: Path, volume: int) -> None:
@@ -211,14 +250,18 @@ class AudioService:
         self._get_setting = get_setting or UserSetting
         self._cache_dir = Path(tempfile.gettempdir()) / "eer_sound_cache"
         self._cache_lock = threading.Lock()
+        self._play_lock = threading.Lock()
 
     def play_enable(self) -> None:
         """播放抢单成功沿用的固定开始音效（只受总开关与音量控制）。"""
-        setting = self._get_setting()
-        if not setting.sound_enabled:
-            return
-        logger.debug("Playing legacy enable sound")
-        self._play_resource(self._profile.legacy_enable_sound, setting.sound_volume)
+        try:
+            setting = self._get_setting()
+            if not setting.sound_enabled:
+                return
+            logger.debug("Playing legacy enable sound")
+            self._play_resource(self._profile.legacy_enable_sound, setting.sound_volume)
+        except Exception as e:
+            logger.error("Failed to play legacy enable sound: {}", e)
 
     def play_start(self) -> None:
         """播放任务开始提示音。"""
@@ -235,7 +278,8 @@ class AudioService:
     def stop(self) -> None:
         """立即停止当前正在播放的提示音。"""
         try:
-            winsound.PlaySound(None, 0)
+            with self._play_lock:
+                winsound.PlaySound(None, 0)
         except Exception as e:
             logger.error("Failed to stop sound: {}", e)
 
@@ -249,32 +293,39 @@ class AudioService:
         Returns:
             (是否成功播放, 失败原因)。
         """
-        setting = self._get_setting()
-        if not setting.sound_enabled:
-            return False, "提示音总开关已关闭"
-        if not self._event_enabled(setting, event):
-            return False, f"{_event_label(event)}已关闭"
-        if setting.sound_volume <= 0:
-            return False, "音量为 0"
-        selected = sound or self._event_sound(setting, event)
-        resource = self._resolve_resource(selected)
-        if resource is None:
-            return False, "音频文件不存在或格式不受支持"
-        if not self._play_resource(resource, setting.sound_volume):
-            return False, "播放失败，请检查音频文件"
-        return True, ""
+        try:
+            setting = self._get_setting()
+            if not setting.sound_enabled:
+                return False, "提示音总开关已关闭"
+            if not self._event_enabled(setting, event):
+                return False, f"{_event_label(event)}已关闭"
+            if setting.sound_volume <= 0:
+                return False, "音量为 0"
+            selected = sound or self._event_sound(setting, event)
+            resource = self._resolve_resource(selected)
+            if resource is None:
+                return False, "音频文件不存在或格式不受支持"
+            if not self._play_resource(resource, setting.sound_volume):
+                return False, "播放失败，请检查音频文件"
+            return True, ""
+        except Exception as e:
+            logger.error("Failed to preview sound: {}", e)
+            return False, "试音失败"
 
     def _play_event(self, event: SoundEvent) -> None:
-        setting = self._get_setting()
-        if not setting.sound_enabled or not self._event_enabled(setting, event):
-            return
-        selected = self._event_sound(setting, event)
-        resource = self._resolve_resource(selected)
-        if resource is None:
-            logger.warning("提示音资源不可用: {} ({})", selected, event.value)
-            return
-        logger.debug("Playing {} sound: {}", event.value, selected)
-        self._play_resource(resource, setting.sound_volume)
+        try:
+            setting = self._get_setting()
+            if not setting.sound_enabled or not self._event_enabled(setting, event):
+                return
+            selected = self._event_sound(setting, event)
+            resource = self._resolve_resource(selected)
+            if resource is None:
+                logger.warning("提示音资源不可用: {} ({})", selected, event.value)
+                return
+            logger.debug("Playing {} sound: {}", event.value, selected)
+            self._play_resource(resource, setting.sound_volume)
+        except Exception as e:
+            logger.error("Failed to play {} sound: {}", event.value, e)
 
     @staticmethod
     def _event_enabled(setting: UserSetting, event: SoundEvent) -> bool:
@@ -301,12 +352,8 @@ class AudioService:
         builtin = self._profile.builtin_sounds.get(sound)
         if builtin is not None:
             return builtin
-        path = Path(sound)
-        if not path.is_absolute() or not _is_local_drive_path(path):
-            return None
-        if path.suffix.lower() != ".wav" or not path.is_file():
-            return None
-        if validate_wav_file(path) is not None:
+        path, _error = resolve_custom_sound_path(sound)
+        if path is None:
             return None
         return SoundResource(path)
 
@@ -324,11 +371,12 @@ class AudioService:
                     play_path = self._scaled_wav(file_path, volume)
                     if play_path is None:
                         return False
-                if not self._get_setting().sound_enabled:
-                    return False
-                winsound.PlaySound(
-                    str(play_path), winsound.SND_FILENAME | winsound.SND_ASYNC
-                )
+                with self._play_lock:
+                    if not self._get_setting().sound_enabled:
+                        return False
+                    winsound.PlaySound(
+                        str(play_path), winsound.SND_FILENAME | winsound.SND_ASYNC
+                    )
                 return True
         except Exception as e:
             logger.error("Failed to play sound: {}", e)
@@ -364,18 +412,26 @@ class AudioService:
                     continue
                 entries.append((stat.st_mtime, stat.st_size, path))
             entries.sort(key=lambda item: item[0], reverse=True)
+            ordered = [entry for entry in entries if entry[2] == keep] + [
+                entry for entry in entries if entry[2] != keep
+            ]
             total_bytes = 0
             kept = 0
-            for _mtime, size, path in entries:
-                if path == keep:
-                    total_bytes += size
-                    kept += 1
-                    continue
-                if kept >= _MAX_CACHE_FILES or total_bytes + size > _MAX_CACHE_BYTES:
+            for _mtime, size, path in ordered:
+                if kept >= _MAX_CACHE_FILES or (
+                    kept > 0 and total_bytes + size > _MAX_CACHE_BYTES
+                ):
                     path.unlink(missing_ok=True)
                 else:
                     total_bytes += size
                     kept += 1
+            deadline = time.time() - 24 * 60 * 60
+            for tmp_path in self._cache_dir.glob(".*.tmp"):
+                try:
+                    if tmp_path.stat().st_mtime < deadline:
+                        tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    continue
         except OSError as e:
             logger.debug("Failed to prune sound cache: {}", e)
 

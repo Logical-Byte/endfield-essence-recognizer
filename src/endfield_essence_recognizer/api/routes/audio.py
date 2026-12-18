@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import ctypes
 from ctypes import wintypes
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -17,7 +16,7 @@ from endfield_essence_recognizer.services.audio_service import (
     BUILTIN_SOUND_IDS,
     AudioService,
     SoundEvent,
-    validate_wav_file,
+    resolve_custom_sound_path,
 )
 from endfield_essence_recognizer.utils.log import logger
 
@@ -61,8 +60,8 @@ class _OpenFileNameW(ctypes.Structure):
     ]
 
 
-def _pick_wav_file() -> str | None:
-    """打开 Windows 原生文件选择框，返回选中的 WAV 绝对路径。"""
+def _pick_wav_file() -> tuple[str | None, str]:
+    """打开 Windows 原生文件选择框，返回 (路径, 错误信息)。"""
     try:
         file_buffer = ctypes.create_unicode_buffer(32768)
         filter_buffer = ctypes.create_unicode_buffer(
@@ -77,11 +76,15 @@ def _pick_wav_file() -> str | None:
         dialog.lpstrDefExt = "wav"
         dialog.Flags = _OPEN_FILE_FLAGS
         if not ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(dialog)):
-            return None
-        return file_buffer.value or None
+            error_code = ctypes.windll.comdlg32.CommDlgExtendedError()
+            if error_code:
+                logger.warning("打开音频文件选择框失败，错误码: {}", error_code)
+                return None, "打开文件选择框失败"
+            return None, ""
+        return file_buffer.value or None, ""
     except Exception as e:
         logger.warning("打开音频文件选择框失败: {}", e)
-        return None
+        return None, "打开文件选择框失败"
 
 
 class PreviewSoundRequest(BaseModel):
@@ -105,20 +108,24 @@ async def preview_sound(
     audio_service: AudioService = Depends(get_audio_service),
 ) -> dict[str, bool | str]:
     """按当前开关和音量试听指定提示音。"""
-    played, message = audio_service.preview(request.event, request.sound)
+    played, message = await asyncio.to_thread(
+        audio_service.preview, request.event, request.sound
+    )
     return {"played": played, "message": message}
 
 
 @router.post("/select_file")
 async def select_sound_file() -> dict[str, str | None]:
     """打开本地文件选择框，返回用户选中的 WAV 路径。"""
-    path = await asyncio.to_thread(_pick_wav_file)
+    path, dialog_error = await asyncio.to_thread(_pick_wav_file)
+    if dialog_error:
+        return {"path": None, "message": dialog_error}
     if path is None:
         return {"path": None, "message": ""}
-    error = validate_wav_file(Path(path))
-    if error is not None:
+    resolved_path, error = await asyncio.to_thread(resolve_custom_sound_path, path)
+    if resolved_path is None:
         return {"path": None, "message": error}
-    return {"path": path, "message": ""}
+    return {"path": str(resolved_path), "message": ""}
 
 
 @router.post("/sound_enabled")
