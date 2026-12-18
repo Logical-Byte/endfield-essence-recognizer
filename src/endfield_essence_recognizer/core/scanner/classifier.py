@@ -216,6 +216,8 @@ def _evaluate_high_level_treasure(
             )
             if stat_id is not None and stat_type is not None and level is not None
         ]
+        if not present_indexes:
+            return False, ""
         total = _sum_high_level_total(levels, stat_types, sum_mode)
         if total < _resolve_sum_threshold(
             sum_mode,
@@ -367,6 +369,8 @@ def _evaluate_non_five_star_high_level(
             )
             if stat_id is not None and stat_type is not None and level is not None
         ]
+        if not present_indexes:
+            return False, ""
         total = _sum_high_level_total(levels, stat_types, sum_mode)
         if total < _resolve_sum_threshold(
             sum_mode,

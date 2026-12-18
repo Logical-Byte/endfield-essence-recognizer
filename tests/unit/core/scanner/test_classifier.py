@@ -848,6 +848,128 @@ def test_non_five_star_sum_mode_info_skips_stat_without_recognized_type(
     assert "A+6" in result.high_level_info
 
 
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_sum_mode_zero_threshold_rejects_unrecognized_essence(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """阈值 0 不能把完全无法识别的基质判成宝藏（否则会触发错误锁定）。"""
+    setting = _enable_sum_mode(default_settings, sum_mode)
+    if sum_mode == SumMode.WEIGHTED:
+        setting.high_level_treasure_sum_weighted_threshold = 0
+    else:
+        setting.high_level_treasure_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(
+            [None, None, None],
+            [None, None, None],
+            [None, None, None],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_sum_mode_zero_threshold_rejects_missing_levels(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """类型已识别但三个等级全缺失时，同样不能用阈值 0 蒙混通过。"""
+    setting = _enable_sum_mode(default_settings, sum_mode)
+    if sum_mode == SumMode.WEIGHTED:
+        setting.high_level_treasure_sum_weighted_threshold = 0
+    else:
+        setting.high_level_treasure_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [None, None, None]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_sum_mode_zero_threshold_accepts_all_level_one(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """三项全为 +1（0 分）时仍应按阈值 0 判为宝藏。"""
+    setting = _enable_sum_mode(default_settings, sum_mode)
+    if sum_mode == SumMode.WEIGHTED:
+        setting.high_level_treasure_sum_weighted_threshold = 0
+    else:
+        setting.high_level_treasure_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [1, 1, 1]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+    assert result.high_level_info
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.LEVEL, SumMode.WEIGHTED, SumMode.GREASE])
+def test_sum_mode_duplicate_types_can_reach_max_threshold(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """同类型多词条允许出现：三个非技能 +6 才能触达真正的上限。"""
+    setting = _enable_sum_mode(default_settings, sum_mode)
+    setting.high_level_treasure_sum_threshold = 18
+    setting.high_level_treasure_sum_weighted_threshold = 216
+    setting.high_level_treasure_sum_grease_threshold = 2730
+
+    result = classify_essence(
+        _make_essence(
+            ["A", "B", "C"],
+            [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+            [6, 6, 6],
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TREASURE
+    assert result.is_high_level is True
+
+
+@pytest.mark.parametrize("sum_mode", [SumMode.WEIGHTED, SumMode.GREASE])
+def test_non_five_star_sum_mode_zero_threshold_rejects_unrecognized(
+    mock_static_game_data, default_settings, sum_mode
+):
+    """非无瑕独立设置下的阈值 0 同样不能接受完全未识别的基质。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.SUM
+    setting.non_five_star_high_level_sum_mode = sum_mode
+    if sum_mode == SumMode.WEIGHTED:
+        setting.non_five_star_high_level_sum_weighted_threshold = 0
+    else:
+        setting.non_five_star_high_level_sum_grease_threshold = 0
+
+    result = classify_essence(
+        _make_essence(
+            [None, None, None],
+            [None, None, None],
+            [None, None, None],
+            rarity=RarityLabel.FOUR,
+        ),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
+
+
 def test_non_five_star_sum_mode_uses_own_settings(
     mock_static_game_data, default_settings
 ):
