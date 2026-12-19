@@ -2,6 +2,7 @@ import itertools
 import math
 import threading
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -30,6 +31,7 @@ from endfield_essence_recognizer.core.scanner.classifier import classify_essence
 from endfield_essence_recognizer.core.scanner.context import (
     ScannerContext,
 )
+from endfield_essence_recognizer.core.scanner.debug_trace import ScannerDebugSink
 from endfield_essence_recognizer.core.scanner.evaluate import (
     _group_stat_key,
     _normalize_by_stat_type,
@@ -199,12 +201,19 @@ def _duplicate_stat_types_note(stat_types: list[StatType | None]) -> str:
     return f"，同类型词条：<yellow>{'、'.join(repeated)}</>"
 
 
+def _debug_region(region: Region) -> dict[str, int]:
+    """把布局区域转换为调试事件里的矩形坐标。"""
+    return {"x0": region.x0, "y0": region.y0, "x1": region.x1, "y1": region.y1}
+
+
 def recognize_essence(
     image_source: ImageSource,
     ctx: ScannerContext,
     profile: ResolutionProfile,
+    debug_emit: Callable[[str, dict[str, object], object | None], None] | None = None,
 ) -> EssenceData:
     stats: list[str | None] = []
+    debug_attributes: list[dict[str, object]] = []
 
     # 截取客户区全局截图用于等级检测和子区域裁剪
     mem_source = InMemoryImageSource.cache_from(image_source)
@@ -232,11 +241,27 @@ def recognize_essence(
         else:
             logger.debug(f"属性 {k} 等级识别结果: 无法识别")
 
+        if debug_emit is not None:
+            stat_info = (
+                ctx.static_game_data.get_stat(attr) if attr is not None else None
+            )
+            debug_attributes.append(
+                {
+                    "slot": k,
+                    "roi": _debug_region(roi),
+                    "stat_id": attr,
+                    "stat_name": stat_info.name if stat_info is not None else None,
+                    "level": level_value,
+                    "score": max_val,
+                }
+            )
+
     # 识别稀有度（通过检测颜色）
     rarity_screenshot = mem_source.screenshot(profile.RARITY_ROI)
     rarity_label, score = ctx.rarity_recognizer.recognize_roi_fallback(
         rarity_screenshot, fallback_label=RarityLabel.OTHER
     )
+    rarity_score = score
     logger.debug(f"稀有度识别结果: {rarity_label.value} (分数: {score:.3f})")
 
     screenshot_image = mem_source.screenshot(profile.DEPRECATE_BUTTON_ROI)
@@ -244,6 +269,7 @@ def recognize_essence(
         screenshot_image,
         fallback_label=AbandonStatusLabel.MAYBE_ABANDONED,
     )
+    abandon_score = max_val
     logger.debug(f"弃用按钮识别结果: {abandon_label.value} (分数: {max_val:.3f})")
 
     screenshot_image = mem_source.screenshot(profile.LOCK_BUTTON_ROI)
@@ -251,6 +277,7 @@ def recognize_essence(
         screenshot_image,
         fallback_label=LockStatusLabel.MAYBE_LOCKED,
     )
+    lock_score = max_val
     logger.debug(f"锁定按钮识别结果: {locked_label.value} (分数: {max_val:.3f})")
 
     # 根据识别出的 stat_id 查询每个位置的语义类型（ATTRIBUTE / SECONDARY / SKILL）
@@ -296,9 +323,37 @@ def recognize_essence(
         f"{_duplicate_stat_types_note(stat_types)}"
     )
 
-    return EssenceData(
+    result = EssenceData(
         stats, stat_types, levels, rarity_label, abandon_label, locked_label
     )
+    if debug_emit is not None:
+        try:
+            debug_emit(
+                "recognition",
+                {
+                    "essence": result,
+                    "attributes": debug_attributes,
+                    "rarity_result": {
+                        "label": rarity_label.value,
+                        "score": rarity_score,
+                        "roi": _debug_region(profile.RARITY_ROI),
+                    },
+                    "abandon_result": {
+                        "label": abandon_label.value,
+                        "score": abandon_score,
+                        "roi": _debug_region(profile.DEPRECATE_BUTTON_ROI),
+                    },
+                    "lock_result": {
+                        "label": locked_label.value,
+                        "score": lock_score,
+                        "roi": _debug_region(profile.LOCK_BUTTON_ROI),
+                    },
+                },
+                full_screenshot,
+            )
+        except Exception:
+            logger.opt(exception=True).debug("调试识别事件写入失败")
+    return result
 
 
 def recognize_once(
@@ -403,12 +458,14 @@ class ScannerEngine:
         window_actions: WindowActions,
         user_setting_manager: UserSettingManager,
         profile: ResolutionProfile,
+        debug_sink: ScannerDebugSink | None = None,
     ) -> None:
         self.ctx: ScannerContext = ctx
         self._image_source = image_source
         self._window_actions = window_actions
         self._user_setting_manager: UserSettingManager = user_setting_manager
         self._profile: ResolutionProfile = profile
+        self._debug_sink = debug_sink
 
         # 以下字段是 ScannerEngine 维护的运行时状态
         self._weapon_essence_counts: dict[WeaponId, int] = {}
@@ -439,12 +496,131 @@ class ScannerEngine:
             lambda: str_properties_and_attrs(profile),
         )
 
+    def _debug_emit(
+        self,
+        kind: str,
+        data: dict[str, object] | None = None,
+        frame: object | None = None,
+    ) -> None:
+        """向开发期调试接收器发送事件；未启用调试时为无操作。"""
+        sink = getattr(self, "_debug_sink", None)
+        if sink is None:
+            return
+        try:
+            sink.emit(kind, data or {}, frame)
+        except Exception:
+            logger.opt(exception=True).debug("调试追踪事件写入失败")
+
+    def _debug_capture_frame(self) -> object | None:
+        """调试模式下抓取一张当前逻辑坐标全帧；未启用调试时不截图。"""
+        if getattr(self, "_debug_sink", None) is None:
+            return None
+        try:
+            return self._image_source.screenshot()
+        except Exception:
+            logger.opt(exception=True).debug("调试截图失败")
+            return None
+
+    def _debug_recognition_emitter(
+        self, page: int, row: int, col: int
+    ) -> Callable[[str, dict[str, object], object | None], None] | None:
+        """构造带当前格子信息的识别调试回调；未启用调试时返回 None。"""
+        if getattr(self, "_debug_sink", None) is None:
+            return None
+
+        def _emit(kind: str, data: dict[str, object], frame: object | None) -> None:
+            payload = dict(data)
+            payload.update({"page": page, "row": row, "col": col})
+            self._debug_emit(kind, payload, frame)
+
+        return _emit
+
+    def _recognize_essence_with_debug(
+        self, page: int, row: int, col: int
+    ) -> EssenceData:
+        """调用正式识别；只有启用调试时才传入调试回调。"""
+        emitter = self._debug_recognition_emitter(page, row, col)
+        if emitter is None:
+            return recognize_essence(self._image_source, self.ctx, self._profile)
+        return recognize_essence(
+            self._image_source,
+            self.ctx,
+            self._profile,
+            debug_emit=emitter,
+        )
+
+    def _debug_page_start(
+        self,
+        page: int,
+        skipped_cells: dict[tuple[int, int], SkipMarkerLabel],
+        **extra: object,
+    ) -> None:
+        """记录一页开始时的画面与整页跳过标记。"""
+        if getattr(self, "_debug_sink", None) is None:
+            return
+        payload: dict[str, object] = {
+            "page": page,
+            "skipped_cells": [
+                {"row": row, "col": col, "label": label.value}
+                for (row, col), label in sorted(skipped_cells.items())
+            ],
+        }
+        payload.update(extra)
+        self._debug_emit("page_start", payload, self._debug_capture_frame())
+
+    def _debug_cell_decision(
+        self,
+        page: int,
+        row: int,
+        col: int,
+        classification: object,
+        claim_result: object,
+        evaluation: object,
+        actions: object,
+        *,
+        fingerprint: str | None = None,
+        is_duplicate: bool | None = None,
+    ) -> None:
+        """记录一格的分类、认领、判定和拟执行动作。"""
+        payload: dict[str, object] = {
+            "page": page,
+            "row": row,
+            "col": col,
+            "classification": classification,
+            "claim": claim_result,
+            "evaluation": evaluation,
+            "actions": actions,
+        }
+        if fingerprint is not None:
+            payload["fingerprint"] = fingerprint
+        if is_duplicate is not None:
+            payload["is_duplicate"] = is_duplicate
+        self._debug_emit("cell_decision", payload)
+
     def execute(self, stop_event: threading.Event) -> None:
         """
         Run the 9*5 grid scanning process with start/end logging.
         """
         logger.debug("ScannerEngine started execution.")
-        self._execute_grid_scan(stop_event)
+        self._debug_emit("scan_start", {"engine": type(self).__name__})
+        status = "completed"
+        error: str | None = None
+        try:
+            self._execute_grid_scan(stop_event)
+            if stop_event.is_set():
+                status = "interrupted"
+        except BaseException as exc:
+            status = "error"
+            error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            end_payload: dict[str, object] = {
+                "engine": type(self).__name__,
+                "status": status,
+            }
+            if error is not None:
+                end_payload["error"] = error
+            self._debug_emit("scan_end", end_payload)
         logger.debug("ScannerEngine finished execution.")
 
     def get_weapon_essence_counts(self) -> dict[WeaponId, int]:
@@ -1033,6 +1209,7 @@ class ScannerEngine:
         skipped_cells = detect_skipped_cells(
             self._image_source, self.ctx, self._profile, user_setting
         )
+        self._debug_page_start(1, skipped_cells, single_page=True)
 
         # 是否自然完成（未被打断）；冗余清理按此区分触发模式
         scan_completed_naturally = False
@@ -1060,21 +1237,32 @@ class ScannerEngine:
 
             # 点击基质图标位置
             self._window_actions.click(relative_x, relative_y)
+            self._debug_emit(
+                "cell_click",
+                {"page": 1, "row": i, "col": j, "x": relative_x, "y": relative_y},
+            )
 
             # 等待短暂时间以确保界面更新
             self._window_actions.wait(0.3)
 
             # 识别基质信息
-            data = recognize_essence(
-                self._image_source,
-                self.ctx,
-                self._profile,
-            )
+            data = self._recognize_essence_with_debug(1, i, j)
 
             if (
                 data.abandon_label == AbandonStatusLabel.MAYBE_ABANDONED
                 or data.lock_label == LockStatusLabel.MAYBE_LOCKED
             ):
+                self._debug_emit(
+                    "cell_uncertain",
+                    {
+                        "page": 1,
+                        "row": i,
+                        "col": j,
+                        "reason": "锁定或弃用状态无法确定",
+                        "abandon_label": data.abandon_label.value,
+                        "lock_label": data.lock_label.value,
+                    },
+                )
                 # early continue on uncertain recognition
                 continue
 
@@ -1108,6 +1296,10 @@ class ScannerEngine:
                 self.ctx.static_game_data,
                 user_setting,
                 weapon_priority_order=weapon_priority_order,
+            )
+            actions = decide_actions(data, evaluation, user_setting)
+            self._debug_cell_decision(
+                1, i, j, classification, claim_result, evaluation, actions
             )
 
             # 统计基质总数（跳过 SKIP 的基质）
@@ -1145,9 +1337,6 @@ class ScannerEngine:
                 logger.info("已根据设置结束本次基质扫描。")
                 stop_event.set()
                 break
-
-            # Decide actions
-            actions = decide_actions(data, evaluation, user_setting)
 
             # Execute actions
             for action in actions:
@@ -1320,6 +1509,9 @@ class DraggableScannerEngine(ScannerEngine):
             skipped_cells = detect_skipped_cells(
                 self._image_source, self.ctx, self._profile, user_setting
             )
+            self._debug_page_start(
+                page_count, skipped_cells, is_last_page=is_last_page
+            )
 
             if is_last_page and page_count > 1:
                 # 最后一页：根据渐进滚动距离计算需要跳过的行数
@@ -1332,6 +1524,17 @@ class DraggableScannerEngine(ScannerEngine):
                 start_row = min(skip_rows, total_rows - 1)
                 logger.info(
                     f"最后一页：滚动距离 {progressive_drag_distance}px（完整页 {max_drag_distance:.0f}px），跳过前 {start_row} 行已扫描基质"
+                )
+                self._debug_emit(
+                    "last_page_skip_rows",
+                    {
+                        "page": page_count,
+                        "actual_drag": progressive_drag_distance,
+                        "row_height": row_height,
+                        "total_rows": total_rows,
+                        "skip_rows": skip_rows,
+                        "start_row": start_row,
+                    },
                 )
                 self._scan_current_page(
                     stop_event,
@@ -1350,6 +1553,14 @@ class DraggableScannerEngine(ScannerEngine):
                 all_dup = self._scan_single_row(
                     0, stop_event, user_setting, icon_x_list, icon_y_list, skipped_cells
                 )
+                self._debug_emit(
+                    "first_row_check",
+                    {
+                        "page": page_count,
+                        "all_duplicate": all_dup,
+                        "overscroll_correction_enabled": user_setting.fix_page_flip_overscroll,
+                    },
+                )
                 if all_dup and user_setting.fix_page_flip_overscroll:
                     self._cleanup_records_rollback(cleanup_snapshot)
                     self._cleanup_corrected_pages.add(page_count)
@@ -1361,9 +1572,31 @@ class DraggableScannerEngine(ScannerEngine):
                     logger.info(
                         "检测到第一行为重复基质，已向上微调 3/4 行，重新扫描第一行"
                     )
+                    self._debug_emit(
+                        "overscroll_correction",
+                        {
+                            "page": page_count,
+                            "reason": "duplicate_first_row",
+                            "row_height": row_height,
+                            "adjust_distance": adjust_distance,
+                        },
+                        self._debug_capture_frame(),
+                    )
                     # 微调改变了页面内容位置，锁定角标随之移动，必须重新检测
                     skipped_cells = detect_skipped_cells(
                         self._image_source, self.ctx, self._profile, user_setting
+                    )
+                    self._debug_emit(
+                        "skip_markers_recheck",
+                        {
+                            "page": page_count,
+                            "skipped_cells": [
+                                {"row": row, "col": col, "label": label.value}
+                                for (row, col), label in sorted(skipped_cells.items())
+                            ],
+                            "reason": "overscroll_correction",
+                        },
+                        self._debug_capture_frame(),
                     )
                     self._scan_single_row(
                         0,
@@ -1411,6 +1644,25 @@ class DraggableScannerEngine(ScannerEngine):
             # 执行渐进式拖动翻页
             logger.info("开始渐进式拖动翻页...")
             row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
+            if getattr(self, "_debug_sink", None) is not None:
+                self._debug_emit(
+                    "scroll_start",
+                    {
+                        "page": page_count,
+                        "drag_start": {"x": drag_start.x, "y": drag_start.y},
+                        "drag_end": {"x": drag_end.x, "y": drag_end.y},
+                        "step": 50,
+                        "max_drag": max_drag_distance,
+                        "row_height": row_height,
+                        "scrollbar_check_pos": (
+                            {"x": scrollbar_pos.x, "y": scrollbar_pos.y}
+                            if scrollbar_pos is not None
+                            else None
+                        ),
+                        "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
+                    },
+                    self._debug_capture_frame(),
+                )
             progressive_drag_distance, is_last_page = self._progressive_drag(
                 drag_start,
                 drag_end,
@@ -1419,6 +1671,18 @@ class DraggableScannerEngine(ScannerEngine):
                 step=50,  # 每次拖动50像素
                 max_drag=max_drag_distance,
                 row_height=row_height,
+            )
+            self._debug_emit(
+                "scroll_after",
+                {
+                    "page": page_count + 1,
+                    "from_page": page_count,
+                    "actual_distance": progressive_drag_distance,
+                    "is_last_page": is_last_page,
+                    "stop_requested": stop_event.is_set(),
+                    "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
+                },
+                self._debug_capture_frame(),
             )
 
             if is_last_page:
@@ -1431,6 +1695,10 @@ class DraggableScannerEngine(ScannerEngine):
                         drag_start, icon_x_list, icon_y_list
                     )
                 else:
+                    self._debug_emit(
+                        "row_alignment",
+                        {"offset": None, "applied": 0, "reason": "disabled_by_setting"},
+                    )
                     logger.debug(
                         "Skip row alignment after page drag: disabled by user setting"
                     )
@@ -1501,6 +1769,7 @@ class DraggableScannerEngine(ScannerEngine):
                 这些格子直接跳过点击与识别。
         """
         skipped_cells = skipped_cells or {}
+        page = getattr(self, "_cleanup_page_index", 1)
 
         # 从指定行开始扫描
         rows_to_scan = list(enumerate(icon_y_list))[start_row_index:]
@@ -1527,23 +1796,41 @@ class DraggableScannerEngine(ScannerEngine):
 
                 # 点击基质图标位置
                 self._window_actions.click(relative_x, relative_y)
+                self._debug_emit(
+                    "cell_click",
+                    {
+                        "page": page,
+                        "row": i,
+                        "col": j,
+                        "x": relative_x,
+                        "y": relative_y,
+                    },
+                )
                 self._window_actions.wait(0.3)
 
                 # 识别基质信息
-                data = recognize_essence(
-                    self._image_source,
-                    self.ctx,
-                    self._profile,
-                )
+                data = self._recognize_essence_with_debug(page, i, j)
 
                 if (
                     data.abandon_label == AbandonStatusLabel.MAYBE_ABANDONED
                     or data.lock_label == LockStatusLabel.MAYBE_LOCKED
                 ):
+                    self._debug_emit(
+                        "cell_uncertain",
+                        {
+                            "page": page,
+                            "row": i,
+                            "col": j,
+                            "reason": "锁定或弃用状态无法确定",
+                            "abandon_label": data.abandon_label.value,
+                            "lock_label": data.lock_label.value,
+                        },
+                    )
                     continue
 
                 # 记录基质指纹用于翻页去重检测
-                self._scanned_essence_hashes.add(self._get_essence_hash(data))
+                fingerprint = self._get_essence_hash(data)
+                self._scanned_essence_hashes.add(fingerprint)
 
                 # 预先获取所有武器的优先级排序，传递给 evaluate 函数
                 all_weapon_ids = set(self._weapon_essence_counts.keys()) | set(
@@ -1575,6 +1862,17 @@ class DraggableScannerEngine(ScannerEngine):
                     self.ctx.static_game_data,
                     user_setting,
                     weapon_priority_order=weapon_priority_order,
+                )
+                actions = decide_actions(data, evaluation, user_setting)
+                self._debug_cell_decision(
+                    page,
+                    i,
+                    j,
+                    classification,
+                    claim_result,
+                    evaluation,
+                    actions,
+                    fingerprint=fingerprint,
                 )
 
                 # 统计基质总数（跳过 SKIP 的基质）
@@ -1620,8 +1918,6 @@ class DraggableScannerEngine(ScannerEngine):
                     logger.info("已根据设置结束本次基质扫描。")
                     stop_event.set()
                     return
-
-                actions = decide_actions(data, evaluation, user_setting)
 
                 for action in actions:
                     if action.type == ActionType.CLICK_LOCK:
@@ -1871,6 +2167,8 @@ class DraggableScannerEngine(ScannerEngine):
 
         # 如果提前停止，说明检测到滚动条到底
         is_last_page = stopped_early
+        raw_distance = actual_distance
+        extra_drag = 0
 
         if is_last_page:
             logger.info(f"检测到滚动条到底，已拖动 {actual_distance}px")
@@ -1884,6 +2182,15 @@ class DraggableScannerEngine(ScannerEngine):
                 logger.info(
                     f"已滚动 {scrolled_rows:.3f} 行，额外滚动一整行 {extra_drag}px 确保到位"
                 )
+                self._debug_emit(
+                    "scroll_extra_row",
+                    {
+                        "reason": "last_page_extra_row",
+                        "raw_distance": raw_distance,
+                        "extra_drag": extra_drag,
+                        "row_height": row_height,
+                    },
+                )
                 # 等待惯性滚动停止
                 self._window_actions.wait(0.5)
                 # 使用 _correct_overscroll 相同的方式执行额外滚动
@@ -1896,6 +2203,19 @@ class DraggableScannerEngine(ScannerEngine):
                 is_last_page = True
                 logger.info(f"拖动完成后检测到滚动条到底，总计拖动 {actual_distance}px")
 
+        self._debug_emit(
+            "scroll_end",
+            {
+                "raw_distance": raw_distance,
+                "extra_drag": extra_drag,
+                "final_distance": actual_distance,
+                "stopped_early": stopped_early,
+                "is_last_page": is_last_page,
+                "row_height": row_height,
+                "step": step,
+                "max_drag": max_drag,
+            },
+        )
         return actual_distance, is_last_page
 
     def _calculate_skip_rows(
@@ -1940,21 +2260,48 @@ class DraggableScannerEngine(ScannerEngine):
     ) -> None:
         """翻页拖动后检测网格行偏移并执行微调修正。"""
         if len(icon_y_list) < 2 or not icon_x_list:
+            self._debug_emit(
+                "row_alignment",
+                {"offset": None, "applied": 0, "reason": "insufficient_grid"},
+            )
             logger.debug("跳过行对齐：网格坐标不足")
             return
 
         row_height = icon_y_list[1] - icon_y_list[0]
         if row_height <= 0:
+            self._debug_emit(
+                "row_alignment",
+                {"offset": None, "applied": 0, "reason": "invalid_row_height"},
+            )
             logger.debug("跳过行对齐：无效行高={}", row_height)
             return
 
         offset = self._detect_grid_row_offset(icon_x_list, icon_y_list, row_height)
         if offset is None:
+            self._debug_emit(
+                "row_alignment",
+                {
+                    "row_height": row_height,
+                    "offset": None,
+                    "applied": 0,
+                    "reason": "detection_failed",
+                },
+            )
             return
 
         # 偏移量太小则忽略，避免视觉抖动
         min_adjust = max(10, round(row_height * 0.08))
         if abs(offset) < min_adjust:
+            self._debug_emit(
+                "row_alignment",
+                {
+                    "row_height": row_height,
+                    "offset": offset,
+                    "min_adjust": min_adjust,
+                    "applied": 0,
+                    "reason": "below_min_adjust",
+                },
+            )
             logger.debug("行对齐偏移={}px，无需修正", offset)
             return
 
@@ -1985,6 +2332,19 @@ class DraggableScannerEngine(ScannerEngine):
             max_drag=abs(adjust),
         )
         self._window_actions.wait(0.25)
+        self._debug_emit(
+            "row_alignment",
+            {
+                "row_height": row_height,
+                "offset": offset,
+                "min_adjust": min_adjust,
+                "max_adjust": max_adjust,
+                "adjust": adjust,
+                "applied": adjust,
+                "clamped": adjust != offset,
+                "reason": "applied",
+            },
+        )
 
     # 暗带检测阈值：间隙行的平均亮度远低于卡片区域（间隙 < 25，卡片 > 50）
     _GAP_BRIGHTNESS_THRESHOLD: float = 40.0
@@ -2026,6 +2386,14 @@ class DraggableScannerEngine(ScannerEngine):
             expected_gap_centers.append(gap_center)
 
         if not expected_gap_centers:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "insufficient_rows",
+                    "row_height": row_height,
+                    "expected_gap_centers": [],
+                },
+            )
             logger.debug("跳过间隙检测：不足 2 行")
             return None
 
@@ -2041,6 +2409,14 @@ class DraggableScannerEngine(ScannerEngine):
         y_max = min(client_height, max(icon_y_list) + margin + 1)
 
         if x_max <= x_min or y_max <= y_min:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "invalid_roi",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
             return None
 
         try:
@@ -2048,10 +2424,27 @@ class DraggableScannerEngine(ScannerEngine):
                 Region(Point(x_min, y_min), Point(x_max, y_max))
             )
         except Exception as exc:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "screenshot_failed",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                    "error": str(exc),
+                },
+            )
             logger.debug("间隙检测截图失败：{}", exc)
             return None
 
         if screenshot.size == 0:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "empty_screenshot",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
             return None
 
         # 计算每行的平均亮度（取 RGB 三通道均值）
@@ -2064,6 +2457,14 @@ class DraggableScannerEngine(ScannerEngine):
                 dark_rows.append(row_index)
 
         if not dark_rows:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "no_dark_rows",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
             logger.debug(
                 "间隙检测：未找到暗行（阈值={}）", self._GAP_BRIGHTNESS_THRESHOLD
             )
@@ -2124,6 +2525,15 @@ class DraggableScannerEngine(ScannerEngine):
         )
 
         if not valid_centers:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "no_valid_spacing",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                    "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
+                },
+            )
             logger.debug(
                 "间隙检测：无暗带间距匹配行高（±{}px）",
                 spacing_tol,
@@ -2156,6 +2566,19 @@ class DraggableScannerEngine(ScannerEngine):
             median_offset,
             result,
         )
+        self._debug_emit(
+            "gap_detection",
+            {
+                "reason": "ok",
+                "row_height": row_height,
+                "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
+                "valid_centers": [round(c, 1) for c in valid_centers],
+                "offsets": [round(o, 1) for o in offsets],
+                "median_offset": round(median_offset, 1),
+                "result": result,
+            },
+        )
         return result
 
     def _scan_single_row(
@@ -2184,6 +2607,7 @@ class DraggableScannerEngine(ScannerEngine):
             True 如果该行所有可识别基质都是已扫描过的（全部重复），False 否则
         """
         skipped_cells = skipped_cells or {}
+        page = getattr(self, "_cleanup_page_index", 1)
 
         y = icon_y_list[row_index]
         found_any = False
@@ -2209,18 +2633,35 @@ class DraggableScannerEngine(ScannerEngine):
             logger.info(f"正在扫描第 {row_index + 1} 行第 {j + 1} 列的基质...")
 
             self._window_actions.click(relative_x, y)
+            self._debug_emit(
+                "cell_click",
+                {
+                    "page": page,
+                    "row": row_index,
+                    "col": j,
+                    "x": relative_x,
+                    "y": y,
+                },
+            )
             self._window_actions.wait(0.3)
 
-            data = recognize_essence(
-                self._image_source,
-                self.ctx,
-                self._profile,
-            )
+            data = self._recognize_essence_with_debug(page, row_index, j)
 
             if (
                 data.abandon_label == AbandonStatusLabel.MAYBE_ABANDONED
                 or data.lock_label == LockStatusLabel.MAYBE_LOCKED
             ):
+                self._debug_emit(
+                    "cell_uncertain",
+                    {
+                        "page": page,
+                        "row": row_index,
+                        "col": j,
+                        "reason": "锁定或弃用状态无法确定",
+                        "abandon_label": data.abandon_label.value,
+                        "lock_label": data.lock_label.value,
+                    },
+                )
                 continue
 
             found_any = True
@@ -2262,6 +2703,18 @@ class DraggableScannerEngine(ScannerEngine):
                 user_setting,
                 weapon_priority_order=weapon_priority_order,
             )
+            actions = decide_actions(data, evaluation, user_setting)
+            self._debug_cell_decision(
+                page,
+                row_index,
+                j,
+                classification,
+                claim_result,
+                evaluation,
+                actions,
+                fingerprint=fingerprint,
+                is_duplicate=is_dup,
+            )
 
             if evaluation.quality != EssenceQuality.SKIP:
                 self._total_essence_count += 1
@@ -2302,8 +2755,6 @@ class DraggableScannerEngine(ScannerEngine):
                 logger.info("已根据设置结束本次基质扫描。")
                 stop_event.set()
                 return False
-
-            actions = decide_actions(data, evaluation, user_setting)
 
             for action in actions:
                 if action.type == ActionType.CLICK_LOCK:
