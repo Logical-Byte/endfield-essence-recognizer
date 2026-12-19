@@ -22,6 +22,16 @@
 
 ---
 
+## 术语表 (Glossary)
+
+修改对应部分前，请先阅读对应的术语表；行为或术语发生变化时同步更新。术语表也记录了已知歧义与 AI 容易误解的地方，遇到说法不一致时以代码与对应术语表为准：
+
+- 后端 / 识别 / 扫描 / 翻页：[src/endfield_essence_recognizer/GLOSSARY.md](src/endfield_essence_recognizer/GLOSSARY.md)
+- 前端界面：[frontend/GLOSSARY.md](frontend/GLOSSARY.md)
+- 可视化调试器（开发专用，不进入用户分发包）：[devtools/visual_debugger/GLOSSARY.md](devtools/visual_debugger/GLOSSARY.md)
+
+---
+
 ## 代码质量与风格规范
 
 本规范主要针对 `src/` 目录下的 Python 代码，其核心原则（如命名与逻辑清晰度）同样适用于 `frontend/` 目录。

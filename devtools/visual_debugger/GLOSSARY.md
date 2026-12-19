@@ -1,0 +1,176 @@
+# 可视化调试器术语表（GLOSSARY v0）
+
+> 范围：`devtools/visual_debugger/` 的开发期采集、trace 文件格式、事件类型与离线查看器。
+> 基质、识别、分类、翻页算法等领域术语以后端术语表为准：[后端术语表](../../src/endfield_essence_recognizer/GLOSSARY.md)。本表不重复推导这些规则，只解释它们在调试 trace 里如何出现。
+> 核对基准：2026-12-20 的本目录代码与 `core/scanner/engine.py` 的调试事件。
+
+## 1. 最常搞混的三件事
+
+| 说法 | 含义 | 不要误读为 |
+| --- | --- | --- |
+| **trace** | 一次扫描记录：`meta.json` + `events.jsonl` + `frames/` | 不是连续录屏，也不是持久化用户数据 |
+| **event（事件）** | 扫描流程在某个关键节点写入的结构化记录，如一次识别、一次翻页、一次行对齐 | 不是日志文本行；每个事件有 `seq`、`kind`、`data` |
+| **frame（帧）** | 某个事件对应的游戏窗口截图（逻辑坐标，与识别器输入一致） | 不是每帧都存；拖拽过程默认不逐帧存图 |
+
+**不是所有事件都有帧。** `recognition`、`page_start`、`recognition` 的 `cell_decision` 等有帧；`row_alignment`、`gap_detection`、`scroll_end` 等通常没有。查看器会为无帧事件选择“最近的前一张帧”，并把当前事件的数值叠加/展示在详情面板里。
+
+## 2. 采集模式与回放
+
+| 术语 | 含义 |
+| --- | --- |
+| **事件触发抓帧** | 只在程序真正做事时保存截图：每次识别、翻页前后、对齐/过冲等关键步骤；空闲不截，不连续录屏 |
+| **识别帧** | `recognize_essence` 实际使用的整帧截图（BGR，逻辑缩放后），即程序当时“看到”的内容 |
+| **页面帧（page_start）** | 每页开始扫描前保存的整页画面，用于观察整页卡片布局、跳过标记与漏点击 |
+| **离线只读回放** | 读取已保存的 trace，在浏览器中按事件逐帧查看，不重新打开游戏、不重新跑识别 |
+| **重算回放（后续可选）** | 用保存的原图重新运行识别代码，对比新旧输出做回归；第一版不包含自动重算 |
+| **安全模式** | `capture_scan` 默认模式：强制 `treasure_action`/`trash_action`/`redundant_action` 为 KEEP，并默认关闭冗余清理；不改变物品状态 |
+| **真实动作模式** | 传 `--apply-actions`，使用当前配置的真实动作并保留冗余清理；会改变物品状态 |
+| **本次临时覆盖** | `--no-row-align` / `--overscroll` 只影响本次记录使用的设置快照，不写回配置文件 |
+
+安全模式只改了动作相关字段与默认关闭清理；识别、分类、认领、分页与对齐逻辑与正式扫描相同（除非传了本次临时覆盖）。
+
+## 3. trace 文件与顶层字段
+
+```text
+<trace_dir>/
+  meta.json      # 静态元数据：引擎、物理/逻辑尺寸、缩放、布局几何、设置快照
+  events.jsonl   # 追加写入的事件流，每行一个 JSON
+  frames/        # PNG 帧文件，events 中的 frame 字段是相对此目录的路径
+```
+
+`meta.json` 关键字段：
+
+- `format`：当前为 `eer-visual-trace/v1`。格式变化时递增；查看器按版本兼容。
+- `engine`：创建扫描的引擎类名（当前为 `DraggableScannerEngine`）。
+- `safe_mode` / `apply_actions`：本次是否为安全模式、是否真实执行动作。
+- `physical_size` / `logical_size` / `scale_factor`：物理窗口到识别逻辑坐标的缩放信息。
+- `layout`：当前分辨率布局几何（`essence_icon_x_list`、`essence_icon_y_list`、各 ROI、拖动起点/终点、滚动条检测点等），全部为逻辑坐标。
+- `settings`：本次使用的 `UserSetting` 快照。
+
+每个事件顶层的固定字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `seq` | 记录器生成的事件序号，从 1 递增；也是 `?event=<seq>` 使用的值 |
+| `ts` | 事件时间（ISO 时间戳） |
+| `kind` | 事件类型，见第 4 节 |
+| `page` | 1 起的页号；与动作无关的事件可能为 `null` |
+| `cell` | `{"row": r, "col": c}`，均为 **0 起算**；查看器显示时 +1。无格子上下文时为 `null` |
+| `frame` | 相对 trace 目录的帧路径，如 `frames/000004_recognition_p1_r1c3.png`；可能为 `null` |
+| `data` | 事件自己的结构化数据，详见第 4 节 |
+
+> `row`/`col` 在 trace 数据里是 0 起算（代码中的网格索引），而界面日常说“第几行第几列”是 1 起算。查看器的标题与详情已转换为 1 起算，原始 JSON 仍是 0 起算。
+
+## 4. 事件类型
+
+### 4.1 扫描与页面
+
+| kind | 含义 | 关键 data 字段 | 帧 |
+| --- | --- | --- | --- |
+| `scan_start` | 开始执行扫描 | `engine` | 无 |
+| `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
+| `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径） | 有 |
+| `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason` | 有 |
+| `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
+| `overscroll_correction` | 因首行全部重复而执行过冲微调 | `page`、`reason`、`row_height`、`adjust_distance` | 有（修正后补帧） |
+| `last_page_skip_rows` | 末页根据实际拖动距离计算要跳过前面几行 | `page`、`actual_drag`、`row_height`、`total_rows`、`skip_rows`、`start_row` | 无 |
+
+`page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
+
+### 4.2 逐格识别与判定
+
+| kind | 含义 | 关键 data 字段 | 帧 |
+| --- | --- | --- | --- |
+| `cell_click` | 点击一个基质卡片 | `page`、`row`、`col`、`x`、`y` | 无（查看器会用同格下一次识别的帧） |
+| `recognition` | 一次 `recognize_essence` 的输出 | `essence`、`attributes`、`rarity_result`、`abandon_result`、`lock_result` | 有（识别实际使用的整帧） |
+| `cell_decision` | 识别后的分类/认领/最终评估/动作 | `classification`、`claim`、`evaluation`、`actions`、`fingerprint`、`is_duplicate`、`recognition_seq` | 复用同格识别帧 |
+| `cell_uncertain` | 锁定/弃用按钮状态识别不确定，流程跳过该格判定 | `reason`、`abandon_label`、`lock_label`、`recognition_seq` | 复用同格识别帧 |
+
+关键区别：
+
+- **`recognition` 只是识别阶段**：它给出属性、等级、稀有度、锁定/弃用状态与分数，**不做宝藏/养成材料判定**。
+- **`cell_decision` 才包含分类、认领、最终评估与动作**。查看器会把同一格最近的 `recognition` 与 `cell_decision` 合并展示，并通过 `recognition_seq` 关联。
+- `cell_uncertain` 不是“识别失败”，而是“锁定/弃用按钮状态无法确定”，因此该格不会继续生成 `cell_decision`。
+- `recognition.data.attributes[i].roi` 等矩形为逻辑坐标；`frame` 也是逻辑图像；查看器直接在同坐标系叠加。
+- `cell_decision.actions` 是 `decide_actions` 的**拟执行结果**（元素含 `type` 与 `log_message`）。安全模式下动作为空（被强制 KEEP）；真实动作模式或 `--allow-cleanup` 下才可能非空。查看器不逐次记录点击是否成功。
+
+`recognition.data` 中的常用字段：
+
+- `essence`：`EssenceData` 的序列化：`stats`、`stat_types`、`levels`、`rarity`、`abandon_label`、`lock_label`。
+- `attributes`：每个属性槽一个对象，含 `slot`、`roi`、`stat_id`、`stat_name`、`level`、`score`。
+- `rarity_result` / `abandon_result` / `lock_result`：`label`、`score`、`roi`。
+- 分数是识别置信度（匹配分数/颜色判定分数），不是“是否正确”的概率；阈值判定由后端术语表解释。
+
+### 4.3 翻页、行对齐与暗带
+
+| kind | 含义 | 关键 data 字段 | 帧 |
+| --- | --- | --- | --- |
+| `scroll_start` | 开始一次渐进拖动翻页前 | `page`、`drag_start`、`drag_end`、`step`、`max_drag`、`row_height`、`scrollbar_check_pos`、`row_alignment_enabled` | 有（翻页前） |
+| `scroll_end` | `_progressive_drag` 结束 | `raw_distance`、`extra_drag`、`final_distance`、`stopped_early`、`is_last_page`、`row_height`、`step`、`max_drag` | 无 |
+| `scroll_extra_row` | 检测到滚动条到底后额外滚动一整行 | `reason`、`raw_distance`、`extra_drag`、`row_height` | 无 |
+| `scroll_after` | 翻页稳定后、行对齐之前 | `page`、`from_page`、`actual_distance`、`is_last_page`、`stop_requested`、`row_alignment_enabled` | 有（翻页后） |
+| `gap_detection` | 暗带检测尝试（含失败原因） | `reason`、`row_height`、`expected_gap_centers`、`actual_gap_centers`、`valid_centers`、`offsets`、`median_offset`、`result` | 无 |
+| `row_alignment` | 行对齐决策与应用结果 | `row_height`、`offset`、`min_adjust`、`max_adjust`、`adjust`、`applied`、`clamped`、`reason` | 无 |
+
+`gap_detection.reason` 的常见值：
+
+- `ok`：检测成功；`result` 是最终取整后的偏移。
+- `no_dark_rows` / `no_valid_spacing`：未找到暗带，或暗带间距与行高不匹配。
+- `insufficient_rows`、`invalid_roi`、`screenshot_failed`、`empty_screenshot`：前置条件/截图失败。
+
+`row_alignment.reason` 的常见值：
+
+- `applied`：执行了修正（`adjust` 是计划修正，`applied` 是实际使用的修正；`clamped=true` 表示原始偏移超过 ±45% 行高被截断）。
+- `below_min_adjust`：偏移小于忽略阈值，不修正。
+- `detection_failed`：暗带检测没有给出偏移。
+- `insufficient_grid` / `invalid_row_height`：网格坐标不足或行高非法。
+- `disabled_by_setting`：本次关闭了翻页后行对齐。
+
+`first_row_check` 的 `all_duplicate` 为 true 且开启了 `fix_page_flip_overscroll` 时，才会出现 `overscroll_correction` 与 `skip_markers_recheck` 的完整序列。
+
+## 5. 查看器术语
+
+| 术语 | 含义 |
+| --- | --- |
+| **事件时间线** | 左侧按钮列表；每个按钮对应一个 `events.jsonl` 事件，可用筛选与翻页跳转 |
+| **有效帧 / 最近帧** | 当前事件自身没有 `frame` 时，查看器按规则回退：`cell_click` 优先找同格下一次识别帧；其余事件找最近的前一条带帧事件 |
+| **网格层** | 按 `meta.layout` 的 `essence_icon_x_list`/`essence_icon_y_list` 画卡片格子；悬停显示该格到当前事件为止的识别/判定摘要 |
+| **识别区域层** | 画 `recognition` 中的属性/稀有度/锁定/弃用 ROI 框与标签；悬停看分数和区域 |
+| **跳过标记层** | 画 `page_start`/`skip_markers_recheck` 中扫描前跳过的格子（已锁定/已弃用） |
+| **判定层** | 高亮当前选中事件对应的格子，并按 `cell_decision` 的判定结果着色；数据面板给出分类/认领/动作详情 |
+| **翻页/对齐层** | 画拖动箭头、滚动条检测点、期望间隙（蓝虚线）、实际暗带（橙实线）与修正箭头；`row_alignment` 会复用前一条 `gap_detection` 的线 |
+| **控制台/详情面板** | 右侧区域；显示识别表格、判定字段、翻页/对齐字段与完整原始 JSON |
+| **`?event=<seq>`** | 查看器 URL 参数；直接打开指定 `seq` 的事件，便于分享/复现 |
+
+## 6. AI 容易误解的地方
+
+1. **把 `recognition` 当成最终判定**：识别只读字段。宝藏/养成材料/跳过是 `cell_decision` 的 `evaluation.quality`（分类阶段也有 `classification.quality`，但最终以评估链结果为准）。
+2. **把“跳过标记”当成分类 `SKIP`**：`page_start.skipped_cells` 是用户预留在卡片上的锁定/弃用角标，扫描器不点击、不识别；`EssenceQuality.SKIP` 是识别后分类得出的质量。两者来源、阶段、含义都不同。
+3. **把 `cell_uncertain` 当成识别错误**：它只表示锁定/弃用按钮状态不确定，流程提前跳过。
+4. **行/列号差 1**：trace 的 `row`/`col` 是 0 起算，界面口语“第 1 行”是 1 起算。
+5. **把 `frame` 当物理分辨率截图**：帧是逻辑坐标（与识别输入一致）；物理到逻辑的比例在 `meta.scale_factor` 与 `meta.logical_size`/`physical_size` 中。
+6. **以为 `scroll_after` 已经完成行对齐**：`scroll_after` 是翻页稳定后、`_align_grid_rows_after_drag` 之前的画面；对齐后的状态会在下一个 `page_start` 出现，`row_alignment` 只记数值、不单独存对齐后帧。
+7. **把 `gap_detection.result` 当实际修正量**：`result` 是暗带检测给出的原始偏移；还有阈值忽略/±45% 截断，实际修正看 `row_alignment.applied` 与 `adjust`。
+8. **以为 `scroll_start` 的 `drag_end` 就是实际滚动量**：`scroll_start` 记录的是目标拖动区间；实际距离、是否提前停止和额外滚动在 `scroll_end`/`scroll_extra_row`/`scroll_after`。
+9. **把安全模式当“没扫描”**：安全模式只是不改变物品状态，识别、翻页、对齐与判定照常进行；动作被强制 KEEP。
+10. **把 `page` 字段套到所有事件**：`gap_detection`、`row_alignment`、`scroll_end` 等没有页上下文的 `page` 可能为 `null`；查看器用有效帧或上下文估计网格。
+11. **把 `seq` 当数组下标**：`seq` 从 1 开始，通常等于事件在文件中的顺序，但直接查数组要用“seq-1”或映射；`?event=` 查的是 `seq`。
+12. **把 `row_alignment` 的 `applied` 当绝对方向**：`applied` 的符号表示修正方向（`adjust > 0` 向上拖，`adjust < 0` 向下拖），不是“恒定向上的距离”。
+
+## 7. 代码入口
+
+| 文件 | 作用 |
+| --- | --- |
+| `capture_scan.py` | 开发期扫描入口：加载设置/账号，构造正式扫描引擎并注入 `TraceRecorder` |
+| `trace_recorder.py` | `TraceRecorder`、JSON 序列化、布局元数据提取 |
+| `serve.py` | 本地查看器 HTTP 服务（仅回环地址） |
+| `viewer/index.html`、`viewer/app.js`、`viewer/styles.css` | 离线查看器 |
+| `../../src/endfield_essence_recognizer/core/scanner/debug_trace.py` | 正式扫描侧的可选调试接收器协议（`ScannerDebugSink`） |
+| `../../src/endfield_essence_recognizer/core/scanner/engine.py` | 各调试事件的产生点；只在显式传入 `debug_sink` 时工作 |
+
+## 8. 维护约定
+
+- 新增事件类型或字段时，同步更新本表与查看器；事件字段是开放扩展的，但已发布字段的含义不要静默改变。
+- 修改事件采集点前先读本表和后端术语表，确保“识别/判定/跳过/对齐”的口径没有混用。
+- 调试器只收集开发期数据，不写用户配置、不进入用户分发包；相关变更仍需保证正式扫描在无调试接收器时行为不变。
+- 记录失败不得中断扫描；记录器异常只输出警告，不让扫描流程依赖调试路径成功。
