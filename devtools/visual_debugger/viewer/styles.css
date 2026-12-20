@@ -144,6 +144,8 @@ button:hover { border-color: #48617f; background: #263345; }
 
 .event-item:hover { background: #222c3a; }
 .event-item.selected { background: #24344a; border-left-color: var(--accent); }
+.event-item.has-warning:not(.selected) { border-left-color: rgba(255, 180, 84, 0.55); }
+.event-item.has-warning .item-label { color: #ffd899; }
 
 .event-item .item-top {
   display: flex;
@@ -221,6 +223,26 @@ button:hover { border-color: #48617f; background: #263345; }
   font-size: 14px;
   font-weight: 600;
   min-height: 20px;
+}
+
+.diagnostic-line {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.diagnostic-line.warning {
+  border-color: #7a5a1e;
+  background: #2b2413;
+  color: #ffd899;
+}
+.diagnostic-line.ok {
+  border-color: #2f5c3d;
+  background: #17271d;
+  color: #9fe0b6;
 }
 
 .stage-wrap {
@@ -410,6 +432,18 @@ details.raw pre {
   white-space: pre-wrap;
 }
 
+.warn-box {
+  padding: 8px 10px;
+  margin: 8px 0;
+  border: 1px solid #6b5320;
+  border-radius: 8px;
+  background: #2b2413;
+  color: #ffd899;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.warn-box b { color: #ffe7bd; }
+
 /* --- SVG overlay --- */
 .overlay .overlay-label {
   font-family: var(--font);
@@ -471,6 +505,22 @@ details.raw pre {
 }
 .overlay .marker-window.marker-hit:hover {
   fill: rgba(255, 180, 84, 0.24);
+}
+
+.overlay .actual-marker {
+  fill: rgba(88, 214, 141, 0.08);
+  stroke: #58d68d;
+  stroke-width: 2.4;
+  vector-effect: non-scaling-stroke;
+}
+.overlay .actual-marker:hover {
+  fill: rgba(88, 214, 141, 0.24);
+  stroke: #b6f5cf;
+  stroke-width: 3;
+}
+.overlay .actual-marker.outside-grid {
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.85;
 }
 
 .overlay .level-search {

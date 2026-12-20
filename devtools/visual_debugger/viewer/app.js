@@ -29,6 +29,17 @@
     "gap_detection",
     "overscroll_correction",
   ]);
+  // 这些事件发生时，上一状态（页首角标检测/跳过标记）的画面已经变化：
+  // 查看器不应再把旧的搜索窗/实测角标套到当前帧上。
+  const VIEW_STATE_BREAK_KINDS = new Set([
+    "scroll_extra_row",
+    "scroll_after",
+    "overscroll_correction",
+    "row_alignment",
+  ]);
+  // 实测角标相对配置网格的偏移达到该像素数时，判定为“错位”并告警。
+  // 逐格搜索窗四边只有约 10px 余量，超过 8px 已可能漏掉角标。
+  const MARKER_OFFSET_WARN_PX = 8;
 
   const QUALITY_LABELS = {
     treasure: "宝藏基质",
@@ -63,6 +74,7 @@
     eventCount: $("eventCount"),
     eventList: $("eventList"),
     eventTitle: $("eventTitle"),
+    markerDiagnostic: $("markerDiagnostic"),
     stageWrap: $("stageWrap"),
     stage: $("stage"),
     frameImage: $("frameImage"),
@@ -91,6 +103,8 @@
     currentFrameSrc: "",
     eventBySeq: new Map(),
     decisionByRecognitionSeq: new Map(),
+    staleDecisionBySeq: new Map(),
+    staleRecognitionBySeq: new Map(),
     pages: [],
     buttonByIndex: new Map(),
     visibleIndices: [],
@@ -129,6 +143,11 @@
     }
     if (value === null || value === undefined) return "—";
     return String(value);
+  }
+
+  function fmtSigned(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+    return `${value > 0 ? "+" : ""}${value}`;
   }
 
   function yesNo(value) {
@@ -287,7 +306,13 @@
   function buildIndex() {
     state.eventBySeq.clear();
     state.decisionByRecognitionSeq.clear();
+    state.staleDecisionBySeq.clear();
+    state.staleRecognitionBySeq.clear();
     const pages = new Set();
+    let pendingClick = null;
+    let pendingDecision = null;
+    let previousClick = null;
+    let previousDecision = null;
     for (const event of state.events) {
       if (event.seq !== undefined) {
         state.eventBySeq.set(event.seq, event);
@@ -305,8 +330,76 @@
       if (event.kind === "page_start" && typeof event.page === "number") {
         pages.add(event.page);
       }
+      // 连续两次点击返回同一指纹：可能是点到空位（右侧面板仍停留在上一张卡），
+      // 也可能是两张卡确实属性相同。这里只做启发式标记，最终以画面为准。
+      if (event.kind === "cell_click") {
+        if (pendingClick) {
+          previousClick = pendingClick;
+          previousDecision = pendingDecision;
+        }
+        pendingClick = event;
+        pendingDecision = null;
+      } else if (event.kind === "cell_decision") {
+        pendingDecision = event;
+        const fingerprint = event.data?.fingerprint;
+        const previousFingerprint = previousDecision?.data?.fingerprint;
+        const sameClick =
+          pendingClick &&
+          previousClick &&
+          pendingClick.page === previousClick.page &&
+          pendingClick.page === event.page;
+        const differentCell =
+          pendingClick?.cell &&
+          previousClick?.cell &&
+          (pendingClick.cell.row !== previousClick.cell.row ||
+            pendingClick.cell.col !== previousClick.cell.col);
+        if (
+          fingerprint &&
+          previousFingerprint === fingerprint &&
+          sameClick &&
+          differentCell
+        ) {
+          const info = { previous: previousDecision, fingerprint };
+          state.staleDecisionBySeq.set(event.seq, info);
+          if (event.data?.recognition_seq !== undefined) {
+            state.staleRecognitionBySeq.set(
+              event.data.recognition_seq,
+              info
+            );
+          }
+        }
+      }
     }
     state.pages = [...pages].sort((a, b) => a - b);
+  }
+
+  function staleInfoForEvent(event) {
+    if (!event) return null;
+    if (event.kind === "cell_decision") {
+      return state.staleDecisionBySeq.get(event.seq) || null;
+    }
+    if (event.kind === "recognition") {
+      return state.staleRecognitionBySeq.get(event.seq) || null;
+    }
+    return null;
+  }
+
+  function isMarkerOffsetMisaligned(offset) {
+    if (!offset) return false;
+    return (
+      Math.abs(offset.x ?? 0) >= MARKER_OFFSET_WARN_PX ||
+      Math.abs(offset.y ?? 0) >= MARKER_OFFSET_WARN_PX
+    );
+  }
+
+  function isScanStateCurrent(scanEvent, uptoSeq) {
+    if (!scanEvent) return false;
+    for (const event of state.events) {
+      if (event.seq <= scanEvent.seq) continue;
+      if (event.seq > uptoSeq) break;
+      if (VIEW_STATE_BREAK_KINDS.has(event.kind)) return false;
+    }
+    return true;
   }
 
   function resolveDisplayFrameIndex(index) {
@@ -405,9 +498,9 @@
     return { recognition, decision };
   }
 
-  function getSkipCells(page, uptoSeq) {
-    let cells = [];
-    if (page === null || page === undefined) return cells;
+  function getSkipCellsEvent(page, uptoSeq) {
+    if (page === null || page === undefined) return null;
+    let latest = null;
     for (const event of state.events) {
       if (event.seq > uptoSeq) break;
       if (event.page !== page) continue;
@@ -415,12 +508,18 @@
         event.kind === "page_start" ||
         event.kind === "skip_markers_recheck"
       ) {
-        cells = Array.isArray(event.data?.skipped_cells)
-          ? event.data.skipped_cells
-          : [];
+        latest = event;
       }
     }
-    return cells;
+    return latest;
+  }
+
+  function getSkipCells(page, uptoSeq) {
+    const event = getSkipCellsEvent(page, uptoSeq);
+    if (!event || !isScanStateCurrent(event, uptoSeq)) return [];
+    return Array.isArray(event?.data?.skipped_cells)
+      ? event.data.skipped_cells
+      : [];
   }
 
   function getLatestSkipMarkerScan(page, uptoSeq) {
@@ -458,16 +557,24 @@
         return `扫描结束（${data.status ?? "unknown"}）`;
       case "page_start":
         return `第 ${page} 页开始`;
-      case "skip_marker_scan":
-        return `第 ${page} 页 角标检测（命中 ${data.marked_count ?? 0}）`;
+      case "skip_marker_scan": {
+        const misaligned = isMarkerOffsetMisaligned(
+          data.marker_grid_offset
+        );
+        return `第 ${page} 页 角标检测（命中 ${
+          data.marked_count ?? 0
+        }${misaligned ? " · 网格错位" : ""}）`;
+      }
       case "cell_click":
         return `第 ${page} 页 ${cell} 点击`;
       case "recognition":
-        return `第 ${page} 页 ${cell} 识别`;
+        return `第 ${page} 页 ${cell} 识别${
+          staleInfoForEvent(event) ? "（疑似未切换）" : ""
+        }`;
       case "cell_decision":
         return `第 ${page} 页 ${cell} 判定：${qualityLabel(
           data.evaluation?.quality ?? data.classification?.quality
-        )}`;
+        )}${staleInfoForEvent(event) ? "（疑似未切换）" : ""}`;
       case "cell_uncertain":
         return `第 ${page} 页 ${cell} 状态不确定`;
       case "scroll_start":
@@ -536,10 +643,17 @@
         ? event.data.cells.length
         : 0;
       bits.push(`命中 ${event.data?.marked_count ?? 0}/${total} 格`);
+      if (Array.isArray(event.data?.actual_markers)) {
+        bits.push(`实测 ${event.data.actual_markers.length} 个`);
+        const offset = event.data?.marker_grid_offset;
+        if (offset) bits.push(`y 偏移 ${fmtSigned(offset.y)}px`);
+      }
     }
     if (event.kind === "scroll_extra_row") {
       bits.push(`原始拖动 ${event.data?.raw_distance ?? "?"}px`);
     }
+    const stale = staleInfoForEvent(event);
+    if (stale) bits.push(`与事件 #${stale.previous.seq} 指纹相同`);
     return bits.join(" · ");
   }
 
@@ -589,6 +703,9 @@
       const button = document.createElement("button");
       button.type = "button";
       button.className = "event-item";
+      if (staleInfoForEvent(event)) {
+        button.classList.add("has-warning");
+      }
       button.dataset.index = String(index);
       button.addEventListener("click", () => selectIndex(index));
 
@@ -712,6 +829,37 @@
     selectIndex(visible[nextPosition]);
   }
 
+  function updateMarkerDiagnostic(selected, frameEvent) {
+    const element = dom.markerDiagnostic;
+    if (!element) return;
+    element.hidden = true;
+    element.textContent = "";
+    element.className = "diagnostic-line";
+    if (!selected || !frameEvent) return;
+    const page = selected.page ?? frameEvent.page ?? null;
+    if (page === null) return;
+    const scan = getLatestSkipMarkerScan(page, selected.seq);
+    if (!scan || !isScanStateCurrent(scan, selected.seq)) return;
+    const actual = Array.isArray(scan.data?.actual_markers)
+      ? scan.data.actual_markers
+      : null;
+    if (actual === null) return;
+    const offset = scan.data?.marker_grid_offset;
+    if (!offset) {
+      element.textContent = `实测角标 ${actual.length} 个 · 未能映射到配置网格`;
+      element.hidden = false;
+      return;
+    }
+    const misaligned = isMarkerOffsetMisaligned(offset);
+    element.textContent =
+      `实测角标 ${actual.length} 个 · 网格偏移 x=${fmtSigned(
+        offset.x
+      )}px, y=${fmtSigned(offset.y)}px（${offset.samples} 个样本）` +
+      (misaligned ? " · 配置搜索窗与实测角标错位" : " · 对齐正常");
+    element.className = `diagnostic-line ${misaligned ? "warning" : "ok"}`;
+    element.hidden = false;
+  }
+
   function renderCurrentEvent() {
     hideTooltip();
     if (state.selectedIndex < 0 || !state.events[state.selectedIndex]) {
@@ -725,6 +873,7 @@
       dom.details.innerHTML = "";
       state.currentFrameIndex = -1;
       state.currentFrameSrc = "";
+      updateMarkerDiagnostic(null, null);
       return;
     }
 
@@ -748,10 +897,12 @@
       dom.noFrame.textContent = "这个事件没有可显示的画面";
       dom.overlay.innerHTML = "";
       state.currentFrameSrc = "";
+      updateMarkerDiagnostic(event, null);
       return;
     }
 
     const frameEvent = state.events[frameIndex];
+    updateMarkerDiagnostic(event, frameEvent);
     const src = `/${frameEvent.frame}`;
     dom.stage.hidden = false;
     dom.noFrame.hidden = true;
@@ -789,6 +940,108 @@
   // 详情渲染
   // ---------------------------------------------------------------------------
 
+  function stalePanelWarningHtml(info) {
+    const previous = info?.previous;
+    const previousCell = previous?.cell
+      ? `第 ${previous.cell.row + 1} 行第 ${previous.cell.col + 1} 列`
+      : "上一格";
+    return (
+      '<div class="warn-box"><b>疑似未选中新卡片</b><br>' +
+      `本格与上一格（${escapeHtml(previousCell)}，事件 #${
+        previous?.seq ?? "?"
+      }）的判定指纹完全相同。` +
+      "可能是点击落在空位，右侧面板仍显示上一张卡；也可能两张卡确实属性相同。请结合点击位置与画面确认。</div>"
+    );
+  }
+
+  function isMarkerMapped(marker) {
+    return (
+      marker &&
+      Number.isInteger(marker.row) &&
+      Number.isInteger(marker.col)
+    );
+  }
+
+  function actualMarkersTable(markers) {
+    if (!Array.isArray(markers) || !markers.length) {
+      return '<div class="muted">无</div>';
+    }
+    const rows = markers
+      .map((marker) => {
+        const mapped = isMarkerMapped(marker);
+        const offset = marker.offset;
+        return (
+          `<tr><td>${skipBadge(marker.label || "标记")}</td>` +
+          `<td>${escapeHtml(fmtScore(marker.score))}</td>` +
+          `<td>${escapeHtml(fmtPoint(marker.inferred_center))}</td>` +
+          `<td>${
+            mapped
+              ? `R${Number(marker.row) + 1}C${Number(marker.col) + 1}`
+              : "网格外"
+          }</td>` +
+          `<td>${
+            mapped && offset
+              ? `(${escapeHtml(fmtSigned(offset.x))}, ${escapeHtml(
+                  fmtSigned(offset.y)
+                )})`
+              : "—"
+          }</td></tr>`
+        );
+      })
+      .join("");
+    return `<table class="data-table"><thead><tr><th>角标</th><th>分数</th><th>推断卡片中心</th><th>最近网格</th><th>偏移</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function markerAlignmentHtml(data) {
+    const actual = Array.isArray(data.actual_markers)
+      ? data.actual_markers
+      : null;
+    if (!actual) {
+      return '<div class="muted">本 trace 未记录实测角标（旧版本采集）；无法校验配置网格与画面是否对齐。</div>';
+    }
+    const offset = data.marker_grid_offset;
+    const mappedCount = actual.filter(isMarkerMapped).length;
+    let html = "";
+    html += kvRow(
+      "实测角标",
+      `${actual.length} 个（可映射到配置网格 ${mappedCount} 个）`,
+      "actual_marker_count / actual_markers"
+    );
+    if (offset) {
+      html += kvRow(
+        "网格偏移",
+        `x=${escapeHtml(fmtSigned(offset.x))}px，y=${escapeHtml(
+          fmtSigned(offset.y)
+        )}px` +
+          ` <span class="muted">样本 ${escapeHtml(offset.samples)}；x ${escapeHtml(
+            offset.x_min
+          )}..${escapeHtml(offset.x_max)}，y ${escapeHtml(
+            offset.y_min
+          )}..${escapeHtml(offset.y_max)}</span>`,
+        "marker_grid_offset"
+      );
+      if (isMarkerOffsetMisaligned(offset)) {
+        html +=
+          '<div class="warn-box"><b>配置网格与实测角标错位</b><br>搜索窗按配置网格绘制，会整体偏离真实角标；本次 `cells` 的命中/漏检结果可能是错位造成的，请以实测角标和画面为准。</div>';
+      } else {
+        html +=
+          '<div class="muted" style="margin:6px 0">实测角标与配置网格基本对齐。</div>';
+      }
+    } else {
+      html += kvRow(
+        "网格偏移",
+        '<span class="muted">未找到可映射到配置网格的实测角标</span>',
+        "marker_grid_offset"
+      );
+    }
+    html +=
+      '<div class="muted" style="margin:6px 0">偏移按“实测卡片中心 − 配置网格中心”计算：y&gt;0 表示实测更靠下，x&gt;0 表示更靠右。实测角标由整帧模板匹配定位，仅用于调试对照，不参与正式跳过判定；网格外角标（如顶部残留行）只叠加显示，不参与偏移统计。</div>';
+    html += `<details class="nested-details"><summary>实测角标明细（${actual.length} 个）</summary>${actualMarkersTable(
+      actual
+    )}</details>`;
+    return html;
+  }
+
   function renderEventDetails(event) {
     const data = event.data || {};
     const kind = event.kind;
@@ -797,6 +1050,10 @@
     if (CELL_KINDS.has(kind)) {
       const recognition = resolveRecognition(event);
       const decision = resolveDecision(event, recognition);
+      const stale = staleInfoForEvent(event);
+      if (stale) {
+        html += stalePanelWarningHtml(stale);
+      }
       if (kind === "cell_click") {
         html += sectionTitle("点击");
         html += kvText("页", event.page, "page");
@@ -863,14 +1120,13 @@
         htmlValue(data.usable_labels),
         "usable_labels"
       );
+      html += sectionTitle("实测角标 / 网格偏移");
+      html += markerAlignmentHtml(data);
       const cells = Array.isArray(data.cells) ? data.cells : [];
       const hits = cells.filter((cell) => cell.skipped === true);
-      html += kvRow(
-        "命中",
-        `${hits.length} / ${cells.length}`,
-        "marked_count / cells.length"
+      html += sectionTitle(
+        `配置搜索窗命中（${hits.length} / ${cells.length} 格）`
       );
-      html += sectionTitle(`命中格子（${hits.length} 格）`);
       html += markerCellsTable(hits);
       html += `<details class="nested-details"><summary>全部 ${cells.length} 格分数</summary>${markerCellsTable(
         cells
@@ -1535,7 +1791,11 @@
 
   function drawSkips(layout, page, uptoSeq) {
     if (page === null || page === undefined) return;
-    const skips = getSkipCells(page, uptoSeq);
+    const skipEvent = getSkipCellsEvent(page, uptoSeq);
+    if (!skipEvent || !isScanStateCurrent(skipEvent, uptoSeq)) return;
+    const skips = Array.isArray(skipEvent.data?.skipped_cells)
+      ? skipEvent.data.skipped_cells
+      : [];
     for (const skip of skips) {
       const geometry = cellGeometry(layout, skip.row, skip.col);
       if (!geometry) continue;
@@ -1592,9 +1852,34 @@
     );
   }
 
+  function actualMarkerTooltip(marker) {
+    const mapped = isMarkerMapped(marker);
+    const offset = marker.offset;
+    return (
+      `<b>实测角标 · ${skipBadge(marker.label || "标记")}</b>` +
+      `<div class="tip-row">整帧模板匹配分数：${escapeHtml(
+        fmtScore(marker.score)
+      )}</div>` +
+      `<div class="tip-row">角标位置：${escapeHtml(
+        fmtRect(marker.bbox)
+      )}</div>` +
+      `<div class="tip-row">推断卡片中心：${escapeHtml(
+        fmtPoint(marker.inferred_center)
+      )}</div>` +
+      (mapped
+        ? `<div class="tip-row">最近配置网格：第 ${
+            Number(marker.row) + 1
+          } 行 / 第 ${Number(marker.col) + 1} 列</div>` +
+          `<div class="tip-row">相对配置网格偏移：(${escapeHtml(
+            fmtSigned(offset?.x)
+          )}, ${escapeHtml(fmtSigned(offset?.y))})</div>`
+        : '<div class="tip-row muted">在配置网格之外（不参与偏移统计）</div>')
+    );
+  }
+
   function drawMarkerScan(layout, page, uptoSeq) {
     const scan = getLatestSkipMarkerScan(page, uptoSeq);
-    if (!scan) return;
+    if (!scan || !isScanStateCurrent(scan, uptoSeq)) return;
     const cells = Array.isArray(scan.data?.cells) ? scan.data.cells : [];
     for (const cell of cells) {
       const window = roiToRect(cell.window);
@@ -1609,6 +1894,24 @@
         class: `marker-window${hit ? " marker-hit" : ""}`,
       });
       makeInteractive(element, markerCellTooltip(cell, scan.data || {}));
+      dom.overlay.appendChild(element);
+    }
+    const actualMarkers = Array.isArray(scan.data?.actual_markers)
+      ? scan.data.actual_markers
+      : [];
+    for (const marker of actualMarkers) {
+      const box = roiToRect(marker.bbox);
+      if (!box) continue;
+      const mapped = isMarkerMapped(marker);
+      const element = svgEl("rect", {
+        x: box.x0,
+        y: box.y0,
+        width: Math.max(1, box.x1 - box.x0),
+        height: Math.max(1, box.y1 - box.y0),
+        rx: 2,
+        class: `actual-marker${mapped ? "" : " outside-grid"}`,
+      });
+      makeInteractive(element, actualMarkerTooltip(marker));
       dom.overlay.appendChild(element);
     }
   }
