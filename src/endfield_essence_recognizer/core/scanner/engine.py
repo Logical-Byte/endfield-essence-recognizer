@@ -121,8 +121,11 @@ class _GridCalibration:
     """单页网格行偏移的校准结果（仅 Y 方向）。
 
     ``offset`` 是要加到配置网格 Y 坐标上的有效偏移量；``raw_offset`` 是暗带
-    检测的原始结果（即使因超限被回退也会保留，供调试排查）。``source`` 为
-    ``dark_bands`` / ``config_fallback`` / ``config``。
+    检测的原始结果（即使因超限被回退也会保留，供调试排查）。末页有实测净位移
+    时，``expected_offset`` 是按“上一页有效偏移 + 实测净位移”推导出的行对齐
+    锚点（可超过半行）；``raw_aligned_offset`` 是把暗带结果对齐到该锚点同一
+    行相位后的值。``source`` 为 ``dark_bands`` / ``measured_shift`` /
+    ``config_fallback`` / ``config``。
     """
 
     page: int
@@ -134,11 +137,43 @@ class _GridCalibration:
     source: str
     reason: str
     max_offset: int
+    expected_offset: int | None = None
+    raw_aligned_offset: int | None = None
 
 
 def _shift_icon_y_list(icon_y_list: list[int], offset: int) -> list[int]:
     """把配置网格行坐标整体平移为当前页的有效点击坐标。"""
     return [int(icon_y) + offset for icon_y in icon_y_list]
+
+
+def _expected_grid_offset_after_scroll(
+    previous_offset: int,
+    displacement: int,
+    row_height: int,
+) -> int:
+    """由上一页有效偏移与实测净位移推导本页行对齐的有效网格偏移。
+
+    翻页后内容整体上移 ``displacement``；为了让本页网格行索引与上一页连续
+    （``start_row = total_rows - ceil(displacement / row_height)`` 对应的行
+    正好是新的内容行），取满足同余关系的、落在
+    ``[previous_offset, previous_offset + row_height)`` 内的代表值。
+
+    该代表值可以超过半行高：例如行高 155、上一页偏移 18、实测位移 200 时，
+    期望偏移是 128（而不是等价的 -27），否则网格窗口会错一行、漏掉底部新行。
+
+    Args:
+        previous_offset: 上一页实际采用的有效网格 Y 偏移。
+        displacement: 翻页前后帧实测的净位移（内容上移像素，正数）。
+        row_height: 相邻行中心间距。
+
+    Returns:
+        本页期望的有效网格 Y 偏移；行高无效时原样返回 ``previous_offset``。
+    """
+    if row_height <= 0:
+        return previous_offset
+    displacement = max(0, int(displacement))
+    scrolled_rows = math.ceil(displacement / row_height)
+    return previous_offset - displacement + scrolled_rows * row_height
 
 
 def check_scene(
@@ -1422,6 +1457,37 @@ class ScannerEngine:
     # 暗带间距与期望行高匹配时的最大偏差（像素），用于过滤噪声暗带
     _GAP_SPACING_TOLERANCE: int = 25
 
+    def _expected_grid_offset_for_page(
+        self,
+        page: int,
+        row_height: int,
+        scroll_last_page: bool,
+        user_setting: UserSetting,
+    ) -> int | None:
+        """末页有有效实测净位移时，推导与上一页行索引连续的有效网格偏移。
+
+        只有滚动条已判到底（``scroll_last_page``）、上一页有有效网格偏移且
+        本次翻页测得了有效净位移时才返回锚点；其余情况返回 None，让
+        :meth:`_calibrate_page_grid` 走原有暗带判定。
+        """
+        if not scroll_last_page or page <= 1 or row_height <= 0:
+            return None
+        if not user_setting.fix_grid_row_offset_after_page_flip:
+            return None
+        measurement = self._last_scroll_measurement
+        if (
+            measurement is None
+            or not measurement.valid
+            or measurement.displacement is None
+        ):
+            return None
+        previous_offset = self._page_grid_offsets.get(page - 1, 0)
+        return _expected_grid_offset_after_scroll(
+            previous_offset,
+            measurement.displacement,
+            row_height,
+        )
+
     def _calibrate_page_grid(
         self,
         page: int,
@@ -1430,12 +1496,17 @@ class ScannerEngine:
         *,
         enabled: bool,
         trigger: str,
+        expected_offset: int | None = None,
     ) -> _GridCalibration:
         """通过当前页暗带估算有效网格的 Y 偏移（仅调试与扫描使用）。
 
         有效网格 = 配置网格 + 本页校准偏移。偏移会应用于点击坐标、角标搜索窗、
-        整帧实测角标映射；暗带检测失败或偏移超过 ±45% 行高时回退配置网格，
-        避免把异常偏移带进后续识别。
+        整帧实测角标映射。
+
+        暗带检测的原始偏移以半行高为相位边界：``|raw_offset| > 50%`` 行高时
+        回退配置网格。末页有实测净位移时，改为以 ``expected_offset`` 锚定行
+        对齐（末页触底可能欠滚动任意相位，期望偏移可超过半行高），暗带结果
+        只用于同相位确认/微调；暗带缺失或与锚点不一致时直接采用锚点。
 
         Args:
             page: 1 起算的页号。
@@ -1443,13 +1514,17 @@ class ScannerEngine:
             icon_y_list: 配置网格行坐标。
             enabled: 是否启用网格校准（沿用 ``fix_grid_row_offset_after_page_flip``）。
             trigger: 触发原因（``page_start`` / ``overscroll_correction``）。
+            expected_offset: 末页由实测净位移推导的期望偏移；为 None 时走
+                暗带原始偏移的 ±50% 行高判定。``page_start`` 只在末页传入。
 
         Returns:
             本页校准结果；同时写入 ``_page_grid_offsets`` 供清理回访复用。
         """
         row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
-        max_offset = round(row_height * 0.45) if row_height > 0 else 0
+        max_offset = round(row_height * 0.5) if row_height > 0 else 0
+        phase_tolerance = max(10, round(row_height * 0.08)) if row_height > 0 else 0
         raw_offset: int | None = None
+        raw_aligned_offset: int | None = None
 
         if not enabled:
             offset = 0
@@ -1463,7 +1538,41 @@ class ScannerEngine:
             raw_offset = self._detect_grid_row_offset(
                 icon_x_list, icon_y_list, row_height
             )
-            if raw_offset is None:
+            if expected_offset is not None:
+                if raw_offset is not None:
+                    # 暗带相位与期望偏移同余；把它对齐到期望所在的行窗口，
+                    # 避免用 -27 代替 128 这类错一行的代表值。
+                    raw_aligned_offset = (
+                        raw_offset
+                        + round((expected_offset - raw_offset) / row_height)
+                        * row_height
+                    )
+                if (
+                    raw_aligned_offset is not None
+                    and abs(raw_aligned_offset - expected_offset) <= phase_tolerance
+                ):
+                    offset = raw_aligned_offset
+                    source = "measured_shift"
+                    reason = "applied"
+                else:
+                    offset = expected_offset
+                    source = "measured_shift"
+                    reason = (
+                        "dark_bands_unavailable"
+                        if raw_offset is None
+                        else "dark_bands_mismatch"
+                    )
+                    if raw_offset is not None:
+                        logger.warning(
+                            "第 {} 页暗带偏移 {}px 与实测锚点 {}px 不一致"
+                            "（同相位对齐后 {}px，容差 {}px），采用实测锚点",
+                            page,
+                            raw_offset,
+                            expected_offset,
+                            raw_aligned_offset,
+                            phase_tolerance,
+                        )
+            elif raw_offset is None:
                 offset = 0
                 source = "config_fallback"
                 reason = "detection_failed"
@@ -1486,6 +1595,8 @@ class ScannerEngine:
             source=source,
             reason=reason,
             max_offset=max_offset,
+            expected_offset=expected_offset,
+            raw_aligned_offset=raw_aligned_offset,
         )
         self._page_grid_offsets[page] = offset
         self._debug_emit(
@@ -1497,6 +1608,8 @@ class ScannerEngine:
                 "row_height": row_height,
                 "offset": offset,
                 "raw_offset": raw_offset,
+                "raw_aligned_offset": raw_aligned_offset,
+                "expected_offset": expected_offset,
                 "source": source,
                 "reason": reason,
                 "max_offset": max_offset,
@@ -1512,6 +1625,15 @@ class ScannerEngine:
                 page,
                 reason,
                 raw_offset,
+            )
+        elif source == "measured_shift":
+            logger.debug(
+                "第 {} 页网格校准：实测锚点偏移 {}px（暗带 {}px，同相位对齐 {}px，{}）",
+                page,
+                offset,
+                raw_offset,
+                raw_aligned_offset,
+                reason,
             )
         return calibration
 
@@ -2288,19 +2410,27 @@ class DraggableScannerEngine(ScannerEngine):
             if page_count > 1:
                 self._cleanup_flipped_pages = True
             scroll_last_page = is_last_page
+            row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
 
             # 翻页/行对齐完成后，以当前页暗带重新校准有效网格 Y；首屏也校准，
-            # 因为初始滚动位置同样可能让整页相对配置网格偏移。
+            # 因为初始滚动位置同样可能让整页相对配置网格偏移。末页触底可能
+            # 欠滚动任意相位，若有有效实测净位移，则用它锚定行对齐的偏移。
+            expected_grid_offset = self._expected_grid_offset_for_page(
+                page_count,
+                row_height,
+                scroll_last_page,
+                user_setting,
+            )
             grid_calibration = self._calibrate_page_grid(
                 page_count,
                 icon_x_list,
                 icon_y_list,
                 enabled=user_setting.fix_grid_row_offset_after_page_flip,
                 trigger="page_start",
+                expected_offset=expected_grid_offset,
             )
             grid_row_offset = grid_calibration.offset
             effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
-            row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
 
             # 页面内容稳定后判断卡片占用；末尾空位不点击，并视为列表末尾。
             page_occupancy = self._inspect_page_occupancy(

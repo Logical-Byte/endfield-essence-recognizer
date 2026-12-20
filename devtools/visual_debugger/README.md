@@ -64,7 +64,7 @@ uv run python -m devtools.visual_debugger.serve "logs/debug_traces/scan_20261220
 - 中间：当前帧画面；可开关图层：网格、卡片占用、角标检测、识别区域、等级亮点、跳过标记、判定、翻页/对齐。
 - 悬停：识别框、卡片格子、跳过标记等会显示具体内容/分数/判定。
 - 右侧：当前事件详情（识别结果、分类/认领/判定、动作、网格校准、卡片占用、翻页/对齐与净位移测量数据）以及原始 JSON。
-- 网格层按当前页有效网格绘制（配置网格 + 暗带校准 `grid_row_offset`）；网格诊断条显示校准偏移或回退原因。
+- 网格层按当前页有效网格绘制（配置网格 + `grid_row_offset`，来自暗带校准或末页实测锚定）；网格诊断条显示校准偏移、来源或回退原因。
 - 卡片占用层：占用格绿色细框、高置信空位红色虚线框、不确定黄色虚线框；悬停可看白占比、平均亮度与最终是否按占用。`page_occupancy` 详情列出占用格数、内容行数、首个空位与逐格明细。
 - 角标检测层：显示每格锁定/弃用角标的搜索窗、两类模板分数与命中情况，并叠加整帧模板匹配得到的**实测角标**（绿框；网格外为虚线框）；悬停可看实测角标分数、推断卡片中心、最近有效网格与残余偏移。等级亮点层：显示标称点、搜索窗、实际采样点与亮度/阈值判定。
 - 事件标题下方的角标诊断条：显示当前页有效网格偏移、`skip_marker_scan` 的实测角标数量与残余 `marker_grid_offset`；残余偏移达到 8px 时提示“有效网格搜索窗与实测角标错位”。
@@ -108,9 +108,11 @@ uv run pytest tests/unit/test_visual_debugger_trace.py tests/unit/core/scanner/t
 - 第一版是离线查看，不做游戏画面上的实时叠加，也不重新模拟真实拖拽。
 - `row_alignment`、`gap_detection` 等事件本身没有截图，查看器会使用最近的前一张帧展示，并在数据面板中显示对应数值。
 - 角标检测与等级亮点的逐格/逐点明细是后加的调试字段：旧 trace 没有 `skip_marker_scan` 或 `recognition.data.level_detection`，对应图层不会显示内容，需要重新录制。旧 trace 也没有 `actual_markers`/`marker_grid_offset`，实测角标和诊断条不会显示，但搜索窗层仍可使用。
-- 实测角标是调试专用数据：整帧模板匹配的结果只用于对照，不参与正式跳过判定；`marker_grid_offset` 是相对有效网格的残余偏差。真正调整点击坐标与搜索窗的是 `grid_calibration.offset`（仅 Y，来自暗带校准）；X 方向不做校准。
+- 实测角标是调试专用数据：整帧模板匹配的结果只用于对照，不参与正式跳过判定；`marker_grid_offset` 是相对有效网格的残余偏差。真正调整点击坐标与搜索窗的是 `grid_calibration.offset`（仅 Y，来自暗带校准或末页实测锚定）；X 方向不做校准。
+- 末页触底可能欠滚动：额外滚动一行被 clamp 后，实测净位移会小于整页行高（如 256px vs 310px）。此时 `grid_calibration.source=measured_shift`，用上一页有效偏移 + 实测净位移推导 `expected_offset`（可超过半行），暗带结果只做同相位确认；`max_offset` 只约束无锚点的暗带判定。
 - 卡片占用检测只看亮白底板，不做识别；末尾空位只在行优先前缀规则下截断，低置信/非连续占用会回退为全网格点击。过冲校正后会重新检测，查看器切换事件即可看到最新结果。
 - `scroll_end` / `scroll_after.actual_distance` 是指针指令距离（含触发停止步与额外滚动），不是画面实际位移；末页看 `scroll_after.measured_displacement` 与 `last_page_skip_rows` 的 `calculation`/`fallback_reason`。
+- 旧 trace 没有 `expected_offset`/`raw_aligned_offset` 与 `measured_shift` 来源；查看器按旧字段回退显示。`grid_calibration.offset` 超过旧 ±45% 但未超过 ±50% 行高时，新代码直接采用暗带偏移；末页有实测锚点时允许超过半行。
 - “疑似未切换”只依据连续两点判定的指纹相同，无法区分“点到空位”和“两张同属性卡”；需要结合点击位置与画面确认。
 - 在 `scroll_extra_row`、`scroll_after`、`overscroll_correction`、`row_alignment` 之后，画面已不再对应页首的角标/跳过/占用状态；查看器不会在这些帧上绘制上一状态的角标检测层、跳过标记层、卡片占用层和角标诊断条，避免把旧搜索窗套到新画面上。网格层仍按当前页已知的有效偏移绘制；`scroll_after` 的目标页此时尚未校准，过渡帧按配置网格绘制。
 - 动作记录的是 `decide_actions` 的拟执行结果；安全模式下动作为空（被强制为 KEEP）。查看器不逐次记录点击是否成功。

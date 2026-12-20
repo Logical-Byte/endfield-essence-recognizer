@@ -613,6 +613,9 @@
         if (data.source === "config_fallback") {
           return `第 ${page} 页 网格校准失败：回退配置网格`;
         }
+        if (data.source === "measured_shift") {
+          return `第 ${page} 页 网格校准（实测锚定）：Y ${fmtSigned(offset)}px`;
+        }
         return `第 ${page} 页 网格校准：Y ${fmtSigned(offset)}px`;
       }
       case "page_occupancy":
@@ -718,6 +721,12 @@
     if (event.kind === "grid_calibration") {
       const raw = event.data?.raw_offset;
       if (typeof raw === "number") bits.push(`原始偏移 ${fmtSigned(raw)}px`);
+      if (typeof event.data?.expected_offset === "number") {
+        bits.push(`实测锚点 ${fmtSigned(event.data.expected_offset)}px`);
+      }
+      if (typeof event.data?.raw_aligned_offset === "number") {
+        bits.push(`同相位对齐 ${fmtSigned(event.data.raw_aligned_offset)}px`);
+      }
       if (event.data?.reason) bits.push(event.data.reason);
     }
     if (
@@ -994,6 +1003,11 @@
     } else if (data.source === "config_fallback") {
       element.textContent = `有效网格：暗带校准失败（${data.reason ?? "unknown"}），按配置网格执行`;
       element.className = "diagnostic-line warning";
+    } else if (data.source === "measured_shift") {
+      element.textContent =
+        `有效网格：Y 偏移 ${fmtSigned(offset)}px` +
+        `（末页实测净位移锚定，触发 ${data.trigger ?? "page_start"}）`;
+      element.className = "diagnostic-line ok";
     } else {
       element.textContent =
         `有效网格：Y 偏移 ${fmtSigned(offset)}px` +
@@ -1281,11 +1295,25 @@
           : "—",
         "raw_offset"
       );
+      if (typeof data.expected_offset === "number") {
+        html += kvRow(
+          "实测锚点偏移",
+          `${escapeHtml(fmtSigned(data.expected_offset))}px`,
+          "expected_offset"
+        );
+      }
+      if (typeof data.raw_aligned_offset === "number") {
+        html += kvRow(
+          "暗带同相位对齐",
+          `${escapeHtml(fmtSigned(data.raw_aligned_offset))}px`,
+          "raw_aligned_offset"
+        );
+      }
       html += kvText("来源", data.source, "source");
       html += kvText("结果", data.reason, "reason");
-      html += kvText("允许上限", data.max_offset, "max_offset");
+      html += kvText("暗带判定上限", data.max_offset, "max_offset");
       html +=
-        '<div class="muted" style="margin:6px 0">有效网格 = 配置网格 + 采用偏移；偏移应用于点击、角标搜索窗与实测角标映射。暗带检测失败或偏移超过 ±45% 行高时会回退配置网格（offset=0）。</div>';
+        '<div class="muted" style="margin:6px 0">有效网格 = 配置网格 + 采用偏移；偏移应用于点击、角标搜索窗与实测角标映射。无实测锚点时，暗带检测失败或原始偏移超过 ±50% 行高会回退配置网格；末页有有效实测净位移时，用“上一页有效偏移 + 实测净位移”推导实测锚点（可超过半行），暗带只做同相位确认。</div>';
     } else if (
       kind === "page_start" ||
       kind === "skip_markers_recheck"

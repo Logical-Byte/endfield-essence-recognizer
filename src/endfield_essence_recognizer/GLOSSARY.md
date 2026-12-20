@@ -400,10 +400,10 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先按暗带校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
 - **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
-- 自动翻页引擎的每页处理（每页开始前先用暗带校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
+- 自动翻页引擎的每页处理（每页开始前先校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
   - **第 1 页**：`_scan_current_page(start_row_index=0)`；
   - **非首页、非末页**：先 `_scan_single_row(0)`（同时用于过冲检测），再扫描第 2 行起（索引 1）；
   - **滚动判定到的最后一页**（`scroll_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
@@ -427,13 +427,13 @@
 
 `fix_grid_row_offset_after_page_flip` 默认 `True`，同时控制**每页有效网格 Y 校准**与**翻页后行对齐**。`_detect_grid_row_offset` 通过卡片行之间的暗带估算当前网格偏移。
 
-- **每页校准（`_calibrate_page_grid`）**：每页开始扫描前（含首屏与单页模式）、过冲 3/4 行校正后调用。原始偏移经暗带检测得到；|偏移| 超过 `round(row_height × 0.45)` 或检测失败时回退配置网格（offset=0），并保留 `raw_offset` 与原因供调试。有效网格 = 配置网格 + `offset`（仅 Y；X 列坐标不变）。
+- **每页校准（`_calibrate_page_grid`）**：每页开始扫描前（含首屏与单页模式）、过冲 3/4 行校正后调用。原始偏移经暗带检测得到；无实测锚点时，|偏移| 超过 `round(row_height × 0.5)` 或检测失败时回退配置网格（offset=0）。末页有有效实测净位移时，先由上一页有效偏移与实测位移推导期望锚点（见 6.6），暗带结果只在同相位对齐后确认/微调，锚点可超过半行高。保留 `raw_offset`、`expected_offset`、`raw_aligned_offset` 与原因供调试。有效网格 = 配置网格 + `offset`（仅 Y；X 列坐标不变）。
 - **应用范围**：点击 Y 坐标、`detect_skipped_cells` 搜索窗、`_collect_actual_marker_debug` 的实测角标映射都使用有效网格；`_page_grid_offsets` 记录每页偏移，冗余清理回访按记录页复用同一偏移。翻页后的 `_align_grid_rows_after_drag` 仍保留为物理纠偏与兜底，下一轮页首会再次校准。
-- **调试**：每次校准发出 `grid_calibration` 事件（`trigger`、`offset`、`raw_offset`、`source`、`reason`、`max_offset`）；`page_start` / `skip_marker_scan` 带 `grid_row_offset`，实测角标偏移相对有效网格计算。
+- **调试**：每次校准发出 `grid_calibration` 事件（`trigger`、`offset`、`raw_offset`、`expected_offset`、`raw_aligned_offset`、`source`、`reason`、`max_offset`）；`source` 为 `dark_bands` / `measured_shift` / `config_fallback` / `config`。`page_start` / `skip_marker_scan` 带 `grid_row_offset`，实测角标偏移相对有效网格计算。
 
 - **暗带间隙**：相邻卡片行之间的纯黑暗带（注释实测约 9px 厚）；`_detect_grid_row_offset` 对网格区域逐行求平均亮度，低于 `_GAP_BRIGHTNESS_THRESHOLD = 40.0` 的连续暗行归为一条暗带；相邻暗行间隔超过 `_GAP_BAND_GROUP_DISTANCE = 5` 就另起一条暗带。它用相对间距过滤噪声：一条暗带只有与前后某条暗带的中心距在 `row_height ± _GAP_SPACING_TOLERANCE (25)` 内才有效。
 - **期望间隙**：由 `essence_icon_y_list` 相邻两行中心的中点构成（实际公式中 `card_half` 相互抵消，结果就是相邻行按钮点击 Y 的中点）。对每条有效暗带，取最近的期望间隙，计算 `actual_center − expected_center`；最后取中位数并四舍五入作为偏移。
-- **偏移方向与修正**：`offset > 0` 表示暗带实际位置比期望低（内容偏下），需要向上拖动修正；`adjust = clamp(offset, ±round(row_height × 0.45))`。小于 `max(10, round(row_height × 0.08))` 的偏移忽略，避免视觉抖动。修正使用小步长 `max(3, abs(adjust)//5)` 的 `progressive_drag`，从 `drag_start` 拖到 `drag_start.y - adjust`（`adjust > 0` 向上，`adjust < 0` 向下）后等待 0.25s。
+- **偏移方向与修正（翻页后行对齐）**：`offset > 0` 表示暗带实际位置比期望低（内容偏下），需要向上拖动修正；行对齐的修正量仍限制在 `adjust = clamp(offset, ±round(row_height × 0.45))`。小于 `max(10, round(row_height × 0.08))` 的偏移忽略，避免视觉抖动。修正使用小步长 `max(3, abs(adjust)//5)` 的 `progressive_drag`，从 `drag_start` 拖到 `drag_start.y - adjust`（`adjust > 0` 向上，`adjust < 0` 向下）后等待 0.25s。
 - **微调**一词在代码里至少指三件事：行对齐修正、过冲 3/4 行修正、触底额外滚一行。它们触发条件、参数和目的不同，不要混为一谈。
 - 清理回访页时，`_advance_to_page` 会复用同一套翻页/行对齐机件，保证回访页的网格行偏移与扫描时一致；如目标页在扫描期做过过冲校正，会在到达后重放同参数的 3/4 行校正。
 
@@ -459,7 +459,10 @@
 - **回退指令距离**：实测无效或旧 trace 时，`scrolled_rows = max(0, ceil(actual_drag / row_height) - 1)`，再夹到 `[0, total_rows]`。`actual_drag` 是含触发停止步与额外滚动的指令距离；`-1` 用于近似额外滚一行，避免整页边界时返回负的跳过行数。
 - `skip_rows = total_rows - scrolled_rows`，即滚动后前面仍有 `skip_rows` 行是上一页已看过的旧行；`start_row = min(skip_rows, total_rows - 1)`，因此至少会扫最后一行；
 - 从 `start_row` 开始扫描，之前的行不点击、不识别、不计总数、不进角标跳过统计。最后一页不做首行过冲检测，依赖实测净位移（失败时回退滚动距离估算）跳过行数。
-- 实测公式在两条真实 trace 上：`125201` 实测约 256px → `ceil(256/155)=2` → 跳过 3 行（旧公式算成 4）；`135058` 实测约 308px → 跳过 3 行。
+- **末页网格行对齐**：`_expected_grid_offset_for_page` 用上一页有效偏移与实测净位移推导 `expected_offset = previous_offset - displacement + ceil(displacement / row_height) × row_height`；它落在 `[previous_offset, previous_offset + row_height)`，保证 `start_row` 对应的正是滚动后新露出的内容行。该锚点可以超过半行高（例如上一页 +18、实测 200 → 期望 +128）；暗带结果先对齐到同一相位（`raw_aligned_offset`）再确认/微调。若把相位绕回 -27，会错一行、漏掉底部新行。
+- 触底时额外滚动一行可能被游戏 clamp，末页“欠滚动”是正常现象；例如 `161221` 实测净位移 256px，而整页两行是 310px。此时不能按“偏移必须 < 半行高”或“指令距离 = 实际位移”推断网格。
+- 实测跳行公式在旧有两条 trace 上：`125201` 实测约 256px → `ceil(256/155)=2` → 跳过 3 行（旧公式算成 4）；`135058` 实测约 308px → 跳过 3 行。
+- `161221` 末页：上一页偏移 +18、实测 256px → 期望 +72，暗带原始 +73。修复前 +73 被旧 45% 上限（70px）拒绝并回退 0，导致 row3/row4 点击落在 y=667/822 的暗带、占用误判 65 格全满、末行 7 张空位漏检；修复后有效行 275/430/585/740/895，占用 59 格、`first_empty=(4,7)`、`end_of_list=True`，角标 12 格（row0 cols0–10、row3 col12），实际点击 19 格全部落在卡片上。
 
 这里的“跳过行数”与 `skip_locked_essence` / `skip_deprecated_essence`、`EssenceQuality.SKIP` 都无关。
 
@@ -525,7 +528,7 @@
 | `redundant_cleanup_trigger` | `scan_complete` | 仅自然完成 / 所有情况（含手动停止） |
 | `redundant_action` | `deprecate` | 冗余基质的动作；经 `decide_actions(target_action=redundant_action)` 执行 |
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
-| `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；失败或 >±45% 行高回退配置网格）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
+| `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；无实测锚点时失败或 >±50% 行高回退配置网格；末页用实测净位移锚定行对齐）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
 | `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |
@@ -567,6 +570,7 @@
 23. **`check_scene` 不能可靠检测“运行中缩放窗口”。** 它比较的是 `ScalingImageSource` 缓存的逻辑尺寸与 `profile.RESOLUTION`；同一轮创建后再调整窗口不会更新缓存，截图/点击仍按旧尺寸和旧 scale 处理。不要因为日志里写着“运行过程中窗口被调整了大小”就以为它会实时拦截；保持窗口尺寸不变即可。
 24. **末尾空位不是“分类 SKIP”，也不是“跳过行数”。** `page_occupancy` 只判断每格有没有卡片；空位不点击、不识别、不计数。占用检测不可用（整页无卡、占用不连续、截图失败等）时会保守按全网格点击，`available=False` 不等于“整页都没卡”。非连续占用也会回退全点，避免漏卡。
 25. **不要把拖动指令距离当实际画面位移。** `progressive_drag` 返回的 `actual_distance` 是指针移动指令（含触发停止步与触底额外滚一行），触底后超出最大滚动量的部分会被游戏 clamp/弹回；末页跳行优先用翻页前后稳定帧配准得到的 `measured_displacement`，只有测量无效时才回退指令距离，且回退路径会把滚动行数夹到 `[0, total_rows]`。`scroll_start`/`scroll_after` 的帧必须分别取拖动前与回弹稳定后的画面。
+26. **末页触底“欠滚动”是正常现象，不是拖动失败。** 额外滚动一行被 clamp 后，实测净位移常小于整页行高（如 256px vs 310px）；跳行用 `ceil(实测/行高)` 吸收，网格行对齐必须用“上一页有效偏移 + 实测净位移”推导锚点。不要因为期望偏移超过半行高（如 +73px / 155px）就判超限回退，也不要把暗带相位绕回负值（如 -27 代替 +128），否则会点击落暗带、占用误判整页全满、漏掉末行空位。
 
 ## 9. 核对出的矛盾、不清晰处与“待确认”
 

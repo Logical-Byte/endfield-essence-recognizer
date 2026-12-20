@@ -69,7 +69,7 @@
 | --- | --- | --- | --- |
 | `scan_start` | 开始执行扫描 | `engine` | 无 |
 | `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
-| `grid_calibration` | 每页（或过冲校正后）用暗带校准有效网格 Y 偏移 | `page`、`trigger`（`page_start`/`overscroll_correction`）、`enabled`、`row_height`、`offset`（实际采用）、`raw_offset`（暗带原始值）、`source`（`dark_bands`/`config_fallback`/`config`）、`reason`（`applied`/`disabled_by_setting`/`detection_failed`/`offset_out_of_range`/`invalid_grid`）、`max_offset` | 无 |
+| `grid_calibration` | 每页（或过冲校正后）校准有效网格 Y 偏移；末页触底欠滚动时用实测净位移锚定行对齐 | `page`、`trigger`（`page_start`/`overscroll_correction`）、`enabled`、`row_height`、`offset`（实际采用）、`raw_offset`（暗带原始值）、`expected_offset`（末页实测锚点，可超过半行；否则 `null`）、`raw_aligned_offset`（暗带结果对齐到锚点同相位后的值）、`source`（`dark_bands`/`measured_shift`/`config_fallback`/`config`）、`reason`（`applied`/`dark_bands_unavailable`/`dark_bands_mismatch`/`disabled_by_setting`/`detection_failed`/`offset_out_of_range`/`invalid_grid`）、`max_offset`（暗带原始偏移判定上限，默认半行高） | 无 |
 | `page_occupancy` | 每页（或过冲校正后）截整帧检测每格是否有卡片，推导末尾空位 | `page`、`trigger`、`grid_row_offset`、`available`、`end_of_list`、`reason`、`content_rows`、`first_empty`（`[row, col]` 或 `null`）、`warnings`、`occupied_count`、`cells`（每格 `row`/`col`/`center`/`window`/`white_ratio`/`mean_brightness`/`state`/`used_as_occupied`） | 有（检测使用的整页截图） |
 | `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`grid_row_offset`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
 | `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径）、`grid_row_offset`（有效网格 Y 偏移）、`end_of_list`、`occupied_count` | 有 |
@@ -79,6 +79,8 @@
 | `last_page_skip_rows` | 末页根据实测净位移（失败时回退指令距离）计算要跳过前面几行 | `page`、`actual_drag`（指令距离）、`measured_displacement`、`row_height`、`total_rows`、`scrolled_rows`、`skip_rows`、`start_row`、`calculation`（`measured`/`command_fallback`）、`fallback`、`fallback_reason`、`measurement`、`grid_row_offset` | 无 |
 
 `page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**（滚动条判到底，或占用检测发现末尾空位）。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
+
+`grid_calibration` 的来源：`dark_bands` 为无实测锚点时暗带原始偏移在 ±50% 行高内直接采用；`measured_shift` 为末页用实测净位移推导锚点 `expected_offset`，暗带同相位确认（`raw_aligned_offset`）或直接采用锚点；`config_fallback` 为暗带失败/超限回退配置网格；`config` 为关闭校准。末页锚点允许超过 `max_offset`，`max_offset` 只约束无锚点的暗带判定。
 
 `page_occupancy` 记录“每格有没有卡片”的检测过程：`state` 是对该格中心 patch 的原始观测（`occupied`/`empty`/`uncertain`），`used_as_occupied` 是应用行优先前缀与保守回退后的最终结果；引擎只点击 `used_as_occupied=true` 的格子。`available=false` 表示整页无占用或占用不连续，已回退为全网格占用；`end_of_list=true` 表示本页检测到末尾空位并会停止翻页。`first_empty` 是观测到的第一个高置信空位，即使回退为全点也会保留。
 
@@ -135,7 +137,7 @@
 
 `row_alignment.reason` 的常见值：
 
-- `applied`：执行了修正（`adjust` 是计划修正，`applied` 是实际使用的修正；`clamped=true` 表示原始偏移超过 ±45% 行高被截断）。
+- `applied`：执行了修正（`adjust` 是计划修正，`applied` 是实际使用的修正；`clamped=true` 表示原始偏移超过 ±45% 行高被截断）。这里描述的是翻页后的物理行对齐，不是页首网格校准的 ±50% 判定。
 - `below_min_adjust`：偏移小于忽略阈值，不修正。
 - `detection_failed`：暗带检测没有给出偏移。
 - `insufficient_grid` / `invalid_row_height`：网格坐标不足或行高非法。
@@ -148,7 +150,7 @@
 `scroll_end` 的 `raw_distance` / `final_distance` 是指针移动指令（含触发停止的那一步与额外滚动），不是画面实际位移；`scroll_after.actual_distance` 同义。末页实测净位移在 `scroll_after.measured_displacement` 与 `measurement` 中：
 
 - `measurement` 是 `measure_scroll_displacement` 的结果：`valid`、`displacement`（内容上移像素，正数）、`reason`、`support`（支持该位移的高置信条带数）、`peak_score`、`candidate_count`、`expected_min`/`expected_max`、`clusters`（候选位移簇）。`valid=false` 时 `displacement=null`，由 `last_page_skip_rows` 回退到指令距离并记 `fallback_reason`。
-- 旧 trace 没有这两个字段；查看器按旧逻辑显示。`scroll_after` 的目标页此时尚未做暗带校准，网格层在过渡帧上暂时按配置网格绘制。
+- 旧 trace 没有这两个字段；查看器按旧逻辑显示。`scroll_after` 的目标页此时尚未做暗带校准，网格层在过渡帧上暂时按配置网格绘制。末页触底可能欠滚动（实测位移小于整页行高），这是正常现象，会体现在下一事件的 `grid_calibration`（`source=measured_shift`、`expected_offset`）与 `last_page_skip_rows`。
 
 ## 5. 查看器术语
 
@@ -191,7 +193,7 @@
 15. **把 `level_detection` 的 `nominal` 当实际采样点**：`nominal` 是布局标称坐标；`sampled` 是搜索窗内找到的最亮采样中心；`search_region` 是标称点周围的搜索范围。
 16. **把 `scroll_extra_row` 的帧当额外滚动后**：它的帧是额外滚动**之前**（原始拖动结束、惯性等待之后）；额外滚动后的画面看 `scroll_after` 或下一页 `page_start`。
 17. **把 `actual_markers` 与 `cells[].skipped` 混为一谈**：`cells` 是配置搜索窗逐格打分，`actual_markers` 是整帧模板匹配的位置；网格错位时两者会矛盾，这正是诊断目标。`actual_markers[].row=null` 表示角标在配置网格之外（如顶部残留行），不是没检测到角标。
-18. **把 `marker_grid_offset` 当成校准偏移本身，或以为校准同时修 X/Y**：正式采用的是 `grid_calibration.offset` / `grid_row_offset`（仅 Y，来自暗带，用于点击与角标搜索窗）；`marker_grid_offset` 是相对有效网格的残余偏差，仅供调试对照。x 方向常见 -1/-2px 的列漂移，本轮不校准 X。`scroll_after` 帧的目标页尚未校准，网格层暂时按配置网格绘制。
+18. **把 `marker_grid_offset` 当成校准偏移本身，或以为校准同时修 X/Y**：正式采用的是 `grid_calibration.offset` / `grid_row_offset`（仅 Y，来自暗带或末页实测锚定，用于点击与角标搜索窗）；`marker_grid_offset` 是相对有效网格的残余偏差，仅供调试对照。x 方向常见 -1/-2px 的列漂移，本轮不校准 X。`scroll_after` 帧的目标页尚未校准，网格层暂时按配置网格绘制。
 19. **以为实测角标也参与跳过**：不参与。正式跳过只看 `cells[].skipped` 与最终 `skipped_cells`；实测角标只供调试对照。
 20. **把“疑似未切换”当已确认的空位点击**：它只表示连续两次点击的判定指纹相同；也可能两张卡确实属性相同，需要结合画面和点击位置确认。
 21. **在 `scroll_extra_row` 之后仍期待旧角标层/跳过层**：这些帧上画面已滚动，查看器会隐藏上一状态的角标、跳过与诊断，只保留配置网格等仍有效的覆盖层。
@@ -199,6 +201,7 @@
 23. **把占用层当识别结果**：`page_occupancy` 只看卡片亮白底板，不做任何基质识别/分类；占用格仍要点击后走识别流程，空位截断依据是行优先前缀，不是固定行数或坐标。
 24. **把 `scroll_end.final_distance` / `scroll_after.actual_distance` 当成实际位移**：它们是指针指令距离（触发停止步与额外滚动均计入）；触底后游戏 clamp/回弹的部分不会成为净位移。看实际位移用 `scroll_after.measured_displacement` 与 `last_page_skip_rows.measured_displacement`，测量无效时看 `calculation=command_fallback` 与 `fallback_reason`。
 25. **把 `measurement.valid=false` 当成扫描失败**：它只是净位移测量不可信，末页跳行会回退指令距离（`fallback=true`），扫描继续；`no_candidate_in_range` / `low_confidence` 可能是整页翻出导致旧内容几乎不可见，属于预期回退。
+26. **把末页“欠滚动”当成拖动失败，或把暗带相位绕回负值**：触底后额外滚动一行会被 clamp，实测净位移常小于整页行高（如 256px vs 310px）。此时 `grid_calibration.expected_offset` 可能超过半行（如 +72px），暗带原始相位可能是等价的负值（如 -27）或接近半行的 +73；正式偏移必须采用与行索引连续的那个代表值。若仍按旧 ±45% 上限或“取最近 0 的相位”，会回退配置网格或错一行，表现为点击落暗带、占用误判整页全满、末行空位漏检。
 
 ## 7. 代码入口
 
