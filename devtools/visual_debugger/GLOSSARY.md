@@ -71,7 +71,7 @@
 | `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
 | `grid_calibration` | 每页（或过冲校正后）校准有效网格 Y 偏移；末页触底欠滚动时用实测净位移锚定行对齐 | `page`、`trigger`（`page_start`/`overscroll_correction`）、`enabled`、`row_height`、`offset`（实际采用）、`raw_offset`（暗带原始值）、`expected_offset`（末页实测锚点，可超过半行；否则 `null`）、`raw_aligned_offset`（暗带结果对齐到锚点同相位后的值）、`source`（`dark_bands`/`measured_shift`/`config_fallback`/`config`）、`reason`（`applied`/`dark_bands_unavailable`/`dark_bands_mismatch`/`disabled_by_setting`/`detection_failed`/`offset_out_of_range`/`invalid_grid`）、`max_offset`（暗带原始偏移判定上限，默认半行高） | 无 |
 | `page_occupancy` | 每页（或过冲校正后）截整帧检测每格是否有卡片，推导末尾空位 | `page`、`trigger`、`grid_row_offset`、`available`、`end_of_list`、`reason`、`content_rows`、`first_empty`（`[row, col]` 或 `null`）、`warnings`、`occupied_count`、`cells`（每格 `row`/`col`/`center`/`window`/`white_ratio`/`mean_brightness`/`state`/`used_as_occupied`） | 有（检测使用的整页截图） |
-| `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`grid_row_offset`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
+| `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`grid_row_offset`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`；分数可能是低对比度高通回退值）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
 | `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径）、`grid_row_offset`（有效网格 Y 偏移）、`end_of_list`、`occupied_count` | 有 |
 | `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason`、`grid_row_offset`、`end_of_list`、`occupied_count` | 有 |
 | `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
@@ -83,6 +83,8 @@
 `grid_calibration` 的来源：`dark_bands` 为无实测锚点时暗带原始偏移在 ±50% 行高内直接采用；`measured_shift` 为末页用实测净位移推导锚点 `expected_offset`，暗带同相位确认（`raw_aligned_offset`）或直接采用锚点；`config_fallback` 为暗带失败/超限回退配置网格；`config` 为关闭校准。末页锚点允许超过 `max_offset`，`max_offset` 只约束无锚点的暗带判定。
 
 `page_occupancy` 记录“每格有没有卡片”的检测过程：`state` 是对该格中心 patch 的原始观测（`occupied`/`empty`/`uncertain`），`used_as_occupied` 是应用行优先前缀与保守回退后的最终结果；引擎只点击 `used_as_occupied=true` 的格子。`available=false` 表示整页无占用或占用不连续，已回退为全网格占用；`end_of_list=true` 表示本页检测到末尾空位并会停止翻页。`first_empty` 是观测到的第一个高置信空位，即使回退为全点也会保留。
+
+`skip_marker_scan.cells` 的分数是最终判定分数：普通灰度匹配低于 0.45 时，可能来自高通滤波后的颜色/灰度回退（弃用取灰度/红/饱和度，锁定取灰度/红，回退阈值 0.50）。末页最后一行常被底部渐变遮住角标下半部，普通匹配只有 0.33~0.42，回退后可恢复命中。因此 `marked_count` 可能大于 `actual_markers` 中能映射到网格的数量；正式跳过结果看 `cells[].skipped` 与 `page_start.skipped_cells`，不要用 `actual_markers` 数量反推是否漏跳。`actual_markers` 的整帧定位仍使用普通灰度阈值 0.80，可能不包含被底部渐变遮住的角标。
 
 `skip_marker_scan` 是调试专用的“检测过程”事件：正式流程仍以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为最终跳过结果。`skip_marker_scan.cells` 为 5 行 × 列数（当前 13 列）的**本页有效网格**逐格结果；有效网格 = 配置网格 + `grid_row_offset`（未校准时为 0），所以窗口坐标已包含校准偏移。
 
@@ -202,6 +204,7 @@
 24. **把 `scroll_end.final_distance` / `scroll_after.actual_distance` 当成实际位移**：它们是指针指令距离（触发停止步与额外滚动均计入）；触底后游戏 clamp/回弹的部分不会成为净位移。看实际位移用 `scroll_after.measured_displacement` 与 `last_page_skip_rows.measured_displacement`，测量无效时看 `calculation=command_fallback` 与 `fallback_reason`。
 25. **把 `measurement.valid=false` 当成扫描失败**：它只是净位移测量不可信，末页跳行会回退指令距离（`fallback=true`），扫描继续；`no_candidate_in_range` / `low_confidence` 可能是整页翻出导致旧内容几乎不可见，属于预期回退。
 26. **把末页“欠滚动”当成拖动失败，或把暗带相位绕回负值**：触底后额外滚动一行会被 clamp，实测净位移常小于整页行高（如 256px vs 310px）。此时 `grid_calibration.expected_offset` 可能超过半行（如 +72px），暗带原始相位可能是等价的负值（如 -27）或接近半行的 +73；正式偏移必须采用与行索引连续的那个代表值。若仍按旧 ±45% 上限或“取最近 0 的相位”，会回退配置网格或错一行，表现为点击落暗带、占用误判整页全满、末行空位漏检。
+27. **把末行被底部渐变遮住的角标当成“没有锁定/弃用标记”**：末页触底后最后一行停在 y≈893 的渐变区，角标下半部被暗色盖住，普通灰度匹配分数会掉到 0.33~0.42；这不是没有角标，也不是继续拖动就能解决（滚动条已到底）。正式跳过看 `skip_marker_scan.cells[].skipped` / `page_start.skipped_cells`，它们会走低对比度回退；`actual_markers` 整帧定位仍是普通阈值 0.80，可能看不到这些角标，不要据此判断漏跳。
 
 ## 7. 代码入口
 

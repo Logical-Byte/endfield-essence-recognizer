@@ -110,6 +110,7 @@ uv run pytest tests/unit/test_visual_debugger_trace.py tests/unit/core/scanner/t
 - 角标检测与等级亮点的逐格/逐点明细是后加的调试字段：旧 trace 没有 `skip_marker_scan` 或 `recognition.data.level_detection`，对应图层不会显示内容，需要重新录制。旧 trace 也没有 `actual_markers`/`marker_grid_offset`，实测角标和诊断条不会显示，但搜索窗层仍可使用。
 - 实测角标是调试专用数据：整帧模板匹配的结果只用于对照，不参与正式跳过判定；`marker_grid_offset` 是相对有效网格的残余偏差。真正调整点击坐标与搜索窗的是 `grid_calibration.offset`（仅 Y，来自暗带校准或末页实测锚定）；X 方向不做校准。
 - 末页触底可能欠滚动：额外滚动一行被 clamp 后，实测净位移会小于整页行高（如 256px vs 310px）。此时 `grid_calibration.source=measured_shift`，用上一页有效偏移 + 实测净位移推导 `expected_offset`（可超过半行），暗带结果只做同相位确认；`max_offset` 只约束无锚点的暗带判定。
+- 末页最后一行常停在底部渐变中：角标下半部被暗色遮住，普通灰度匹配只有 0.33~0.42，会被低对比度高通回退识别（弃用看灰度/红/饱和度，锁定看灰度/红，回退阈值 0.50）。因此 `skip_marker_scan.marked_count` 可能大于 `actual_markers` 的数量；`actual_markers` 整帧定位仍按普通灰度阈值 0.80，可能看不到被渐变遮住的角标，判断是否漏跳看 `cells[].skipped` / `page_start.skipped_cells`。
 - 卡片占用检测只看亮白底板，不做识别；末尾空位只在行优先前缀规则下截断，低置信/非连续占用会回退为全网格点击。过冲校正后会重新检测，查看器切换事件即可看到最新结果。
 - `scroll_end` / `scroll_after.actual_distance` 是指针指令距离（含触发停止步与额外滚动），不是画面实际位移；末页看 `scroll_after.measured_displacement` 与 `last_page_skip_rows` 的 `calculation`/`fallback_reason`。
 - 旧 trace 没有 `expected_offset`/`raw_aligned_offset` 与 `measured_shift` 来源；查看器按旧字段回退显示。`grid_calibration.offset` 超过旧 ±45% 但未超过 ±50% 行高时，新代码直接采用暗带偏移；末页有实测锚点时允许超过半行。
