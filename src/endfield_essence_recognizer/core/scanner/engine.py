@@ -183,6 +183,49 @@ def _expected_grid_offset_after_scroll(
     return previous_offset - displacement + scrolled_rows * row_height
 
 
+def _estimate_displacement_from_tail(
+    previous_offset: int,
+    current_offset: int,
+    raw_drag: int,
+    tail_displacement: int,
+    row_height: int,
+) -> tuple[int, int] | None:
+    """整页翻出导致整帧配准失败时，用额外滚动段实测拼出末页总净位移。
+
+    末页拖动分两段：原始渐进拖动（指令 ``raw_drag``）与触底后的额外滚动
+    （指令 ``extra_drag``）。当两页内容几乎没有重叠时，``before → after``
+    整帧配准会失败；但“额外滚动开始前 → 稳定后”这一对帧仍有足够的重叠行，
+    可以测得额外段位移 ``tail_displacement``。原始段结束时的画面位移记为
+    ``pre_extra``，整页位移为 ``pre_extra + tail_displacement``。
+
+    页首网格偏移给出同余关系（内容每上移一行，偏移在模 ``row_height`` 下
+    反向变化）::
+
+        current_offset ≡ previous_offset - (pre_extra + tail_displacement)  (mod row_height)
+
+    原始段结束时的内容位移与 ``raw_drag`` 的差（拖动死区/惯性滞后）不足一行，
+    因此取 ``(raw_drag - row_height, raw_drag]`` 内唯一的同余解作为 ``pre_extra``。
+
+    Args:
+        previous_offset: 翻页前那页的有效网格 Y 偏移。
+        current_offset: 末页的有效网格 Y 偏移（来自暗带校准）。
+        raw_drag: 额外滚动之前的原始拖动指令距离。
+        tail_displacement: 额外滚动段实测净位移（正数）。
+        row_height: 行高。
+
+    Returns:
+        ``(pre_extra, total)``：原始段位移与整页总位移；无法给出合法解时为
+        ``None``，调用方应继续回退到纯指令距离。
+    """
+    if row_height <= 0 or raw_drag < 0 or tail_displacement < 0:
+        return None
+    residue = (previous_offset - current_offset - tail_displacement) % row_height
+    pre_extra = raw_drag - ((raw_drag - residue) % row_height)
+    if pre_extra < 0:
+        return None
+    return pre_extra, pre_extra + tail_displacement
+
+
 def check_scene(
     image_source: ImageSource, ctx: ScannerContext, profile: ResolutionProfile
 ) -> bool:
@@ -791,8 +834,16 @@ class ScannerEngine:
         self._page_grid_offsets: dict[int, int] = {}
         # 上一次翻页（末页）的实测净位移；供下一次循环的末页跳行使用
         self._last_scroll_measurement: ScrollDisplacement | None = None
+        # 上一次翻页的额外滚动段实测净位移；整帧因两页无重叠而测不到位移时，
+        # 用“原始段 + 额外段”拼出末页总位移
+        self._last_scroll_tail_measurement: ScrollDisplacement | None = None
+        # 额外滚动开始前的画面；仅在末页拖动期间保留，供额外段实测使用
+        self._last_scroll_pre_extra_frame: np.ndarray | None = None
         # 上一次翻页的额外滚动指令距离；供末页跳行回退口径扣除额外滚动
         self._last_scroll_extra_drag: int | None = None
+        # 每页有效网格偏移的来源（dark_bands / measured_shift / ...），用来判断
+        # 能否把页偏移当作末页位移锚点
+        self._page_grid_sources: dict[int, str] = {}
 
         from endfield_essence_recognizer.utils.log import str_properties_and_attrs
 
@@ -1608,6 +1659,7 @@ class ScannerEngine:
             raw_aligned_offset=raw_aligned_offset,
         )
         self._page_grid_offsets[page] = offset
+        self._page_grid_sources[page] = source
         self._debug_emit(
             "grid_calibration",
             {
@@ -2045,7 +2097,10 @@ class ScannerEngine:
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
         self._page_grid_offsets = {}
+        self._page_grid_sources = {}
         self._last_scroll_measurement = None
+        self._last_scroll_tail_measurement = None
+        self._last_scroll_pre_extra_frame = None
 
         # 初始化冗余清理（实验性）状态
         self._init_cleanup_state(user_setting)
@@ -2353,7 +2408,10 @@ class DraggableScannerEngine(ScannerEngine):
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
         self._page_grid_offsets = {}
+        self._page_grid_sources = {}
         self._last_scroll_measurement = None
+        self._last_scroll_tail_measurement = None
+        self._last_scroll_pre_extra_frame = None
         # 重置已扫描基质指纹集合（用于翻页去重检测）
         self._scanned_essence_hashes: set[str] = set()
 
@@ -2477,24 +2535,64 @@ class DraggableScannerEngine(ScannerEngine):
             )
 
             if scroll_last_page and page_count > 1:
-                # 最后一页：优先用翻页前后帧测得的净位移；测量不可用时回退指令距离
+                # 最后一页：优先用翻页前后帧测得的净位移；整帧因两页无重叠而
+                # 测不到时，用额外滚动段实测 + 页偏移同余关系补全；都不可用
+                # 时才回退指令距离
                 row_height = (
                     icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
                 )
                 last_measurement = self._last_scroll_measurement
-                measured_displacement = (
-                    last_measurement.displacement
-                    if last_measurement is not None
-                    and last_measurement.valid
-                    and last_measurement.displacement is not None
-                    else None
-                )
+                full_displacement: int | None = None
+                if last_measurement is not None and last_measurement.valid:
+                    full_displacement = last_measurement.displacement
+                tail_measurement = self._last_scroll_tail_measurement
                 extra_drag = self._last_scroll_extra_drag
                 raw_drag = max(
                     0,
                     progressive_drag_distance
                     - (extra_drag if extra_drag is not None else 0),
                 )
+                measured_displacement: int | None = full_displacement
+                tail_estimate: dict[str, int] | None = None
+                fallback_reason: str | None = None
+                if full_displacement is not None:
+                    calculation = "measured"
+                else:
+                    fallback_reason = (
+                        last_measurement.reason
+                        if last_measurement is not None
+                        else "measurement_not_available"
+                    )
+                    calculation = "command_fallback"
+                    previous_offset = self._page_grid_offsets.get(page_count - 1)
+                    previous_source = self._page_grid_sources.get(page_count - 1)
+                    if (
+                        tail_measurement is not None
+                        and tail_measurement.valid
+                        and tail_measurement.displacement is not None
+                        and previous_offset is not None
+                        and previous_source in ("dark_bands", "measured_shift")
+                        and grid_calibration.source in ("dark_bands", "measured_shift")
+                    ):
+                        estimate = _estimate_displacement_from_tail(
+                            previous_offset,
+                            grid_row_offset,
+                            raw_drag,
+                            tail_measurement.displacement,
+                            row_height,
+                        )
+                        if estimate is not None:
+                            pre_extra, total_displacement = estimate
+                            measured_displacement = total_displacement
+                            calculation = "measured_tail"
+                            tail_estimate = {
+                                "previous_offset": previous_offset,
+                                "current_offset": grid_row_offset,
+                                "raw_drag": raw_drag,
+                                "pre_extra_displacement": pre_extra,
+                                "tail_displacement": tail_measurement.displacement,
+                                "total_displacement": total_displacement,
+                            }
                 skip_rows = self._calculate_skip_rows(
                     progressive_drag_distance,
                     row_height,
@@ -2504,7 +2602,7 @@ class DraggableScannerEngine(ScannerEngine):
                 )
                 scrolled_rows = max(0, total_rows - skip_rows)
                 start_row = max(0, min(skip_rows, total_rows - 1))
-                if measured_displacement is not None:
+                if full_displacement is not None:
                     logger.info(
                         "最后一页：实测净位移 {}px（滚动 {} 行），跳过前 {} 行已扫描基质"
                         "（指令距离 {}px，完整页 {:.0f}px）",
@@ -2514,14 +2612,20 @@ class DraggableScannerEngine(ScannerEngine):
                         progressive_drag_distance,
                         max_drag_distance,
                     )
-                    calculation = "measured"
-                    fallback_reason: str | None = None
-                else:
-                    fallback_reason = (
-                        last_measurement.reason
-                        if last_measurement is not None
-                        else "measurement_not_available"
+                elif tail_estimate is not None:
+                    logger.info(
+                        "最后一页：整帧实测不可用（{}），额外滚动段实测 {}px、"
+                        "原始拖动 {}px，估计净位移 {}px（滚动 {} 行），"
+                        "跳过前 {} 行已扫描基质（完整页 {:.0f}px）",
+                        fallback_reason,
+                        tail_estimate["tail_displacement"],
+                        raw_drag,
+                        measured_displacement,
+                        scrolled_rows,
+                        start_row,
+                        max_drag_distance,
                     )
+                else:
                     logger.info(
                         "最后一页：实测位移不可用（{}），按指令距离 {}px 估算，"
                         "跳过前 {} 行已扫描基质（完整页 {:.0f}px）",
@@ -2530,7 +2634,6 @@ class DraggableScannerEngine(ScannerEngine):
                         start_row,
                         max_drag_distance,
                     )
-                    calculation = "command_fallback"
                 self._debug_emit(
                     "last_page_skip_rows",
                     {
@@ -2546,13 +2649,19 @@ class DraggableScannerEngine(ScannerEngine):
                         "measured_displacement": measured_displacement,
                         "scrolled_rows": scrolled_rows,
                         "calculation": calculation,
-                        "fallback": calculation != "measured",
+                        "fallback": calculation == "command_fallback",
                         "fallback_reason": fallback_reason,
                         "measurement": (
                             last_measurement.to_debug_dict()
                             if last_measurement is not None
                             else None
                         ),
+                        "tail_measurement": (
+                            tail_measurement.to_debug_dict()
+                            if tail_measurement is not None
+                            else None
+                        ),
+                        "tail_estimate": tail_estimate,
                     },
                 )
                 self._scan_current_page(
@@ -2736,6 +2845,9 @@ class DraggableScannerEngine(ScannerEngine):
                     },
                     before_scroll_frame,
                 )
+            self._last_scroll_measurement = None
+            self._last_scroll_tail_measurement = None
+            self._last_scroll_pre_extra_frame = None
             progressive_drag_distance, is_last_page = self._progressive_drag(
                 drag_start,
                 drag_end,
@@ -2746,7 +2858,7 @@ class DraggableScannerEngine(ScannerEngine):
                 row_height=row_height,
                 page=page_count,
             )
-            self._last_scroll_measurement = None
+            tail_measurement: ScrollDisplacement | None = None
             if is_last_page:
                 # 触底后页面可能回弹；等画面稳定后再抓帧测量与展示。
                 after_scroll_frame = (
@@ -2779,11 +2891,52 @@ class DraggableScannerEngine(ScannerEngine):
                         )
                     else:
                         logger.info(
-                            "翻页净位移测量不可用（{}），末页跳行将回退指令距离",
+                            "翻页净位移测量不可用（{}），尝试用额外滚动段实测补全",
                             self._last_scroll_measurement.reason,
                         )
                 elif row_height > 0:
-                    logger.info("翻页净位移缺少前/后帧，末页跳行将回退指令距离")
+                    logger.info("翻页净位移缺少前/后帧，尝试用额外滚动段实测补全")
+
+                # 整页翻出时前后两页几乎没有重叠，整帧配准必然失败；但额外滚动
+                # 段前后仍有重叠行，可单独实测这段位移。总位移由“原始段 + 额外段”
+                # 拼出，原始段位移由页偏移同余关系确定（见 _estimate_displacement_from_tail）。
+                full_valid = (
+                    self._last_scroll_measurement is not None
+                    and self._last_scroll_measurement.valid
+                )
+                pre_extra_frame = self._last_scroll_pre_extra_frame
+                extra_drag = self._last_scroll_extra_drag
+                if (
+                    not full_valid
+                    and row_height > 0
+                    and pre_extra_frame is not None
+                    and after_scroll_frame is not None
+                    and extra_drag
+                ):
+                    tail_measurement = self._measure_scroll_displacement(
+                        pre_extra_frame,
+                        after_scroll_frame,
+                        icon_x_list,
+                        icon_y_list,
+                        row_height,
+                        extra_drag,
+                    )
+                    self._last_scroll_tail_measurement = tail_measurement
+                    if tail_measurement.valid:
+                        logger.info(
+                            "额外滚动段实测 {}px（{} 条带支持，最高分 {:.3f}）；额外滚动指令 {}px",
+                            tail_measurement.displacement,
+                            tail_measurement.support,
+                            tail_measurement.peak_score,
+                            extra_drag,
+                        )
+                    else:
+                        logger.info(
+                            "额外滚动段净位移测量也不可用（{}），末页跳行将回退指令距离",
+                            tail_measurement.reason,
+                        )
+                # 额外滚动前的帧只在本次测量中使用，避免长期占用内存
+                self._last_scroll_pre_extra_frame = None
             else:
                 after_scroll_frame = self._debug_capture_frame()
 
@@ -2798,6 +2951,11 @@ class DraggableScannerEngine(ScannerEngine):
                 if self._last_scroll_measurement is not None
                 else None
             )
+            tail_measurement_payload = (
+                tail_measurement.to_debug_dict()
+                if tail_measurement is not None
+                else None
+            )
             self._debug_emit(
                 "scroll_after",
                 {
@@ -2809,6 +2967,7 @@ class DraggableScannerEngine(ScannerEngine):
                     "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
                     "measured_displacement": measured_displacement,
                     "measurement": measurement_payload,
+                    "tail_measurement": tail_measurement_payload,
                 },
                 after_scroll_frame,
             )
@@ -3283,6 +3442,10 @@ class DraggableScannerEngine(ScannerEngine):
         Returns:
             (actual_drag_distance, is_last_page) 实际拖动距离和是否是最后一页
         """
+        # 本次拖动重新开始；额外段帧与测量结果只在末页拖动期间有效
+        self._last_scroll_pre_extra_frame = None
+        self._last_scroll_tail_measurement = None
+        self._last_scroll_extra_drag = 0
 
         # 定义滚动条检测回调
         def on_step(step_index: int, screen_x: int, screen_y: int) -> bool:
@@ -3309,7 +3472,6 @@ class DraggableScannerEngine(ScannerEngine):
         is_last_page = stopped_early
         raw_distance = actual_distance
         extra_drag = 0
-        self._last_scroll_extra_drag = 0
 
         if is_last_page:
             logger.info(f"检测到滚动条到底，已拖动 {actual_distance}px")
@@ -3328,6 +3490,14 @@ class DraggableScannerEngine(ScannerEngine):
                 # 等待惯性滚动停止；这里抓的帧是“原始拖动结束、额外滚动开始前”
                 # 的画面，用来区分第一段渐进拖动与额外那一下各自造成了多少位移。
                 self._window_actions.wait(0.5)
+                pre_extra_frame = (
+                    self._capture_scroll_frame()
+                    if (
+                        row_height > 0 or getattr(self, "_debug_sink", None) is not None
+                    )
+                    else None
+                )
+                self._last_scroll_pre_extra_frame = pre_extra_frame
                 self._debug_emit(
                     "scroll_extra_row",
                     {
@@ -3337,7 +3507,7 @@ class DraggableScannerEngine(ScannerEngine):
                         "extra_drag": extra_drag,
                         "row_height": row_height,
                     },
-                    self._debug_capture_frame(),
+                    pre_extra_frame,
                 )
                 # 使用 _correct_overscroll 相同的方式执行额外滚动
                 self._correct_overscroll(drag_start, extra_drag)

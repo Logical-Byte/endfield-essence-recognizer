@@ -646,8 +646,15 @@
         return `第 ${page} 页 翻页开始`;
       case "scroll_after": {
         const measured = data.measured_displacement;
+        const tail = data.tail_measurement;
+        const measuredText =
+          typeof measured === "number"
+            ? `实测 ${measured}px`
+            : tail?.valid === true && typeof tail.displacement === "number"
+              ? `额外段实测 ${tail.displacement}px`
+              : "";
         return `第 ${data.from_page ?? "?"} → ${page} 页 翻页后画面${
-          typeof measured === "number" ? `（实测 ${measured}px）` : ""
+          measuredText ? `（${measuredText}）` : ""
         }`;
       }
       case "scroll_end":
@@ -670,9 +677,11 @@
         return `过冲修正：${data.adjust_distance ?? "?"}px`;
       case "last_page_skip_rows": {
         const measured =
-          typeof data.measured_displacement === "number"
-            ? `实测 ${data.measured_displacement}px`
-            : "回退指令距离";
+          data.calculation === "measured_tail"
+            ? `额外段补测 ${data.measured_displacement ?? "?"}px`
+            : typeof data.measured_displacement === "number"
+              ? `实测 ${data.measured_displacement}px`
+              : "回退指令距离";
         return `末页跳过前 ${data.skip_rows ?? 0} 行（${measured}）`;
       }
       case "skip_markers_recheck":
@@ -760,13 +769,23 @@
       typeof event.data?.measured_displacement === "number"
     ) {
       bits.push(`实测位移 ${event.data.measured_displacement}px`);
+    } else if (
+      event.kind === "scroll_after" &&
+      event.data?.tail_measurement?.valid === true &&
+      typeof event.data.tail_measurement.displacement === "number"
+    ) {
+      bits.push(`额外段实测 ${event.data.tail_measurement.displacement}px`);
     }
     if (event.kind === "last_page_skip_rows") {
-      bits.push(
-        event.data?.fallback
-          ? `回退指令距离${event.data?.fallback_reason ? `（${event.data.fallback_reason}）` : ""}`
-          : `实测 ${event.data?.measured_displacement ?? "?"}px`
-      );
+      if (event.data?.calculation === "measured_tail") {
+        bits.push(`额外段补测 ${event.data?.measured_displacement ?? "?"}px`);
+      } else if (event.data?.fallback) {
+        bits.push(
+          `回退指令距离${event.data?.fallback_reason ? `（${event.data.fallback_reason}）` : ""}`
+        );
+      } else {
+        bits.push(`实测 ${event.data?.measured_displacement ?? "?"}px`);
+      }
     }
     const stale = staleInfoForEvent(event);
     if (stale) bits.push(`与事件 #${stale.previous.seq} 指纹相同`);
@@ -1447,6 +1466,10 @@
       );
       html += sectionTitle("净位移测量");
       html += scrollMeasurementHtml(data.measurement);
+      if (data.tail_measurement) {
+        html += sectionTitle("额外滚动段净位移测量");
+        html += scrollMeasurementHtml(data.tail_measurement);
+      }
     } else if (kind === "scroll_extra_row") {
       html += sectionTitle("滚动到底（额外滚动前）");
       html += '<div class="muted" style="margin:6px 0">本事件帧为原始拖动结束、额外滚动开始前的画面；额外滚动后的画面看 scroll_after 或下一页 page_start。</div>';
@@ -1511,15 +1534,62 @@
       html += kvText("滚动行数", data.scrolled_rows, "scrolled_rows");
       html += kvText("计算跳过行数", data.skip_rows, "skip_rows");
       html += kvText("起始行", data.start_row, "start_row");
+      const calculationText =
+        data.calculation === "measured_tail"
+          ? "实测净位移（额外滚动段补测）"
+          : data.calculation === "command_fallback" || data.fallback
+            ? "指令距离回退"
+            : "实测净位移";
       html += kvRow(
         "计算口径",
-        data.fallback ? "指令距离回退" : "实测净位移",
+        calculationText,
         "calculation / fallback"
       );
       if (data.fallback_reason) {
-        html += kvText("回退原因", data.fallback_reason, "fallback_reason");
+        html += kvText(
+          data.calculation === "measured_tail" ? "整帧实测失败原因" : "回退原因",
+          data.fallback_reason,
+          "fallback_reason"
+        );
       }
       html += scrollMeasurementHtml(data.measurement);
+      if (data.tail_measurement) {
+        html += sectionTitle("额外滚动段净位移测量");
+        html += scrollMeasurementHtml(data.tail_measurement);
+      }
+      if (data.tail_estimate) {
+        html += sectionTitle("额外段补测位移");
+        html += kvText(
+          "上一页有效偏移",
+          data.tail_estimate.previous_offset,
+          "tail_estimate.previous_offset"
+        );
+        html += kvText(
+          "本页有效偏移",
+          data.tail_estimate.current_offset,
+          "tail_estimate.current_offset"
+        );
+        html += kvText(
+          "原始拖动距离",
+          data.tail_estimate.raw_drag,
+          "tail_estimate.raw_drag"
+        );
+        html += kvText(
+          "原始段位移",
+          data.tail_estimate.pre_extra_displacement,
+          "tail_estimate.pre_extra_displacement"
+        );
+        html += kvText(
+          "额外段位移",
+          data.tail_estimate.tail_displacement,
+          "tail_estimate.tail_displacement"
+        );
+        html += kvText(
+          "合计位移",
+          data.tail_estimate.total_displacement,
+          "tail_estimate.total_displacement"
+        );
+      }
     } else {
       html += sectionTitle("事件数据");
       html += genericDataHtml(data);
