@@ -19,6 +19,10 @@ from endfield_essence_recognizer.core.recognition import (
     RarityLabel,
     SkipMarkerLabel,
 )
+from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
+    _HIGH_THRESHOLD,
+    marker_search_window,
+)
 from endfield_essence_recognizer.core.recognition.tasks.ui import UISceneLabel
 from endfield_essence_recognizer.core.scanner.action_logic import (
     ActionType,
@@ -120,6 +124,10 @@ def detect_skipped_cells(
     ctx: ScannerContext,
     profile: ResolutionProfile,
     user_setting: UserSetting,
+    *,
+    debug_emit: Callable[[str, dict[str, object], object | None], None] | None = None,
+    page: int | None = None,
+    reason: str = "page_start",
 ) -> dict[tuple[int, int], SkipMarkerLabel]:
     """整页扫描前检测哪些格子要跳过，以及跳过的原因（0 起算的 ``(row, col)``）。
 
@@ -132,6 +140,16 @@ def detect_skipped_cells(
 
     检测不确定的格子（分数处于模糊区间、区域越界、模板未加载）一律按未标记
     处理，由调用方回退到点击后识别 —— 即本函数只可能少跳过，不会错跳过。
+
+    Args:
+        image_source: 截图来源。
+        ctx: 扫描上下文（使用其中的 ``skip_marker_detector``）。
+        profile: 当前分辨率布局。
+        user_setting: 用户设置（skip_locked_essence / skip_deprecated_essence）。
+        debug_emit: 仅开发调试使用；传入时会额外发出 ``skip_marker_scan`` 事件，
+            包含每格的搜索窗、两种模板分数与是否跳过。
+        page: 调试事件使用的页号。
+        reason: 本次检测的触发原因（``page_start`` / ``overscroll_correction``）。
     """
     enabled_labels: set[SkipMarkerLabel] = set()
     if user_setting.skip_locked_essence:
@@ -152,11 +170,81 @@ def detect_skipped_cells(
         )
         logger.warning(f"{missing} 的标记模板未加载，本次扫描不会跳过该类基质。")
 
-    marked_cells = detector.find_marked_cells(
-        image_source.screenshot(),
-        profile.essence_icon_x_list,
-        profile.essence_icon_y_list,
-    )
+    if debug_emit is not None:
+        # 调试路径需要每格的两类模板分数，故逐格调用 score_cell_by_label；
+        # 正式路径仍走 find_marked_cells，不增加额外模板匹配开销。
+        frame = image_source.screenshot()
+        marked_cells: dict[tuple[int, int], SkipMarkerLabel] = {}
+        marker_cells: list[dict[str, object]] = []
+        for row, icon_y in enumerate(profile.essence_icon_y_list):
+            for col, icon_x in enumerate(profile.essence_icon_x_list):
+                center = Point(icon_x, icon_y)
+                lock_label, lock_score = detector.score_cell_by_label(
+                    frame, center, SkipMarkerLabel.LOCKED
+                )
+                deprecated_label, deprecated_score = detector.score_cell_by_label(
+                    frame, center, SkipMarkerLabel.DEPRECATED
+                )
+                best_label: SkipMarkerLabel | None = None
+                best_score = float("-inf")
+                for candidate_label, candidate_score in (
+                    (lock_label, lock_score),
+                    (deprecated_label, deprecated_score),
+                ):
+                    if candidate_label is not None and candidate_score > best_score:
+                        best_label = candidate_label
+                        best_score = candidate_score
+                skip_label = (
+                    best_label
+                    if best_label is not None
+                    and best_label in usable_labels
+                    and best_score >= _HIGH_THRESHOLD
+                    else None
+                )
+                if skip_label is not None:
+                    marked_cells[(row, col)] = skip_label
+                x0, y0, x1, y1 = marker_search_window(center)
+                marker_cells.append(
+                    {
+                        "row": row,
+                        "col": col,
+                        "center": {"x": icon_x, "y": icon_y},
+                        "window": {"x0": x0, "y0": y0, "x1": x1, "y1": y1},
+                        "lock_score": round(float(lock_score), 4),
+                        "deprecated_score": round(float(deprecated_score), 4),
+                        "skipped": skip_label is not None,
+                        "label": (
+                            skip_label.value if skip_label is not None else None
+                        ),
+                    }
+                )
+        debug_emit(
+            "skip_marker_scan",
+            {
+                "page": page,
+                "reason": reason,
+                "threshold": _HIGH_THRESHOLD,
+                "enabled_labels": [
+                    label.value
+                    for label in (SkipMarkerLabel.LOCKED, SkipMarkerLabel.DEPRECATED)
+                    if label in enabled_labels
+                ],
+                "usable_labels": [
+                    label.value
+                    for label in (SkipMarkerLabel.LOCKED, SkipMarkerLabel.DEPRECATED)
+                    if label in usable_labels
+                ],
+                "marked_count": len(marked_cells),
+                "cells": marker_cells,
+            },
+            frame,
+        )
+    else:
+        marked_cells = detector.find_marked_cells(
+            image_source.screenshot(),
+            profile.essence_icon_x_list,
+            profile.essence_icon_y_list,
+        )
     skipped_cells = {
         cell: label for cell, label in marked_cells.items() if label in usable_labels
     }
@@ -222,7 +310,14 @@ def recognize_essence(
     rois = [profile.STATS_0_ROI, profile.STATS_1_ROI, profile.STATS_2_ROI]
 
     # 三行等级共用同一份亮度图（等级亮点只占面板右侧一条窄带），一次算完再逐行判定
-    levels = ctx.attr_level_recognizer.recognize_levels(full_screenshot, profile)
+    level_debug: list[dict[str, object]] | None = None
+    if debug_emit is not None:
+        level_debug = []
+        levels = ctx.attr_level_recognizer.recognize_levels(
+            full_screenshot, profile, debug_out=level_debug
+        )
+    else:
+        levels = ctx.attr_level_recognizer.recognize_levels(full_screenshot, profile)
 
     for k, roi in enumerate(rois):
         screenshot_image = mem_source.screenshot(roi)
@@ -333,6 +428,7 @@ def recognize_essence(
                 {
                     "essence": result,
                     "attributes": debug_attributes,
+                    "level_detection": {"rows": level_debug or []},
                     "rarity_result": {
                         "label": rarity_label.value,
                         "score": rarity_score,
@@ -510,6 +606,14 @@ class ScannerEngine:
             sink.emit(kind, data or {}, frame)
         except Exception:
             logger.opt(exception=True).debug("调试追踪事件写入失败")
+
+    def _debug_callback(
+        self,
+    ) -> Callable[[str, dict[str, object], object | None], None] | None:
+        """返回需要显式传入的调试回调；未启用调试时返回 None，避免误入调试分支。"""
+        if getattr(self, "_debug_sink", None) is None:
+            return None
+        return self._debug_emit
 
     def _debug_capture_frame(self) -> object | None:
         """调试模式下抓取一张当前逻辑坐标全帧；未启用调试时不截图。"""
@@ -1207,7 +1311,13 @@ class ScannerEngine:
 
         # 扫描前检测已锁定基质（开关关闭时为空集）
         skipped_cells = detect_skipped_cells(
-            self._image_source, self.ctx, self._profile, user_setting
+            self._image_source,
+            self.ctx,
+            self._profile,
+            user_setting,
+            debug_emit=self._debug_callback(),
+            page=1,
+            reason="page_start",
         )
         self._debug_page_start(1, skipped_cells, single_page=True)
 
@@ -1507,7 +1617,13 @@ class DraggableScannerEngine(ScannerEngine):
 
             # 本页开始扫描前检测已锁定基质（翻页拖动已完成，页面内容已稳定）
             skipped_cells = detect_skipped_cells(
-                self._image_source, self.ctx, self._profile, user_setting
+                self._image_source,
+                self.ctx,
+                self._profile,
+                user_setting,
+                debug_emit=self._debug_callback(),
+                page=page_count,
+                reason="page_start",
             )
             self._debug_page_start(
                 page_count, skipped_cells, is_last_page=is_last_page
@@ -1584,7 +1700,13 @@ class DraggableScannerEngine(ScannerEngine):
                     )
                     # 微调改变了页面内容位置，锁定角标随之移动，必须重新检测
                     skipped_cells = detect_skipped_cells(
-                        self._image_source, self.ctx, self._profile, user_setting
+                        self._image_source,
+                        self.ctx,
+                        self._profile,
+                        user_setting,
+                        debug_emit=self._debug_callback(),
+                        page=page_count,
+                        reason="overscroll_correction",
                     )
                     self._debug_emit(
                         "skip_markers_recheck",
@@ -1668,10 +1790,11 @@ class DraggableScannerEngine(ScannerEngine):
                 drag_end,
                 scrollbar_pos,
                 stop_event,
-                step=50,  # 每次拖动50像素
-                max_drag=max_drag_distance,
-                row_height=row_height,
-            )
+                    step=50,  # 每次拖动50像素
+                    max_drag=max_drag_distance,
+                    row_height=row_height,
+                    page=page_count,
+                )
             self._debug_emit(
                 "scroll_after",
                 {
@@ -2089,6 +2212,7 @@ class DraggableScannerEngine(ScannerEngine):
                 step=50,
                 max_drag=max_drag_distance,
                 row_height=row_height,
+                page=current_page,
             )
             if is_last_page:
                 # 提前到底：物理位置即最后扫描页，仅当目标页就是它时视为到达
@@ -2127,6 +2251,7 @@ class DraggableScannerEngine(ScannerEngine):
         step: int = 50,
         max_drag: int = 800,
         row_height: int = 0,
+        page: int | None = None,
     ) -> tuple[int, bool]:
         """
         渐进式拖动，使用 WindowActions 接口执行拖动并检测滚动条。
@@ -2139,6 +2264,7 @@ class DraggableScannerEngine(ScannerEngine):
             step: 每次拖动的像素数
             max_drag: 最大拖动距离
             row_height: 行高（用于计算是否需要额外滚动到整行位置）
+            page: 当前页号；仅用于给调试帧带上页上下文
 
         Returns:
             (actual_drag_distance, is_last_page) 实际拖动距离和是否是最后一页
@@ -2182,17 +2308,20 @@ class DraggableScannerEngine(ScannerEngine):
                 logger.info(
                     f"已滚动 {scrolled_rows:.3f} 行，额外滚动一整行 {extra_drag}px 确保到位"
                 )
+                # 等待惯性滚动停止；这里抓的帧是“原始拖动结束、额外滚动开始前”
+                # 的画面，用来区分第一段渐进拖动与额外那一下各自造成了多少位移。
+                self._window_actions.wait(0.5)
                 self._debug_emit(
                     "scroll_extra_row",
                     {
+                        "page": page,
                         "reason": "last_page_extra_row",
                         "raw_distance": raw_distance,
                         "extra_drag": extra_drag,
                         "row_height": row_height,
                     },
+                    self._debug_capture_frame(),
                 )
-                # 等待惯性滚动停止
-                self._window_actions.wait(0.5)
                 # 使用 _correct_overscroll 相同的方式执行额外滚动
                 self._correct_overscroll(drag_start, extra_drag)
                 actual_distance += extra_drag

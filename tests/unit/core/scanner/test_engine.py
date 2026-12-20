@@ -1336,6 +1336,33 @@ def test_recognize_essence_emits_debug_payload(
     def emit(kind, data, frame):
         calls.append((kind, data, frame))
 
+    def fake_recognize_levels(image, profile, debug_out=None):
+        if debug_out is not None:
+            debug_out.append(
+                {
+                    "slot": 0,
+                    "level": 1,
+                    "active_count": 1,
+                    "row_max": 253.3,
+                    "threshold": 202.6,
+                    "points": [
+                        {
+                            "index": 0,
+                            "nominal": {"x": 2143, "y": 399},
+                            "sampled": {"x": 2143, "y": 401},
+                            "brightness": 253.3,
+                            "active": True,
+                            "counted": True,
+                        }
+                    ],
+                }
+            )
+        return [1, 2, 3]
+
+    mock_scanner_context.attr_level_recognizer.recognize_levels.side_effect = (
+        fake_recognize_levels
+    )
+
     result = recognize_essence(
         image_source,
         mock_scanner_context,
@@ -1356,6 +1383,16 @@ def test_recognize_essence_emits_debug_payload(
         "y1": 390,
     }
     assert payload["attributes"][0]["score"] == 0.9
+    assert payload["attributes"][0]["level"] == 1
+    assert payload["level_detection"]["rows"][0]["slot"] == 0
+    assert payload["level_detection"]["rows"][0]["points"][0] == {
+        "index": 0,
+        "nominal": {"x": 2143, "y": 399},
+        "sampled": {"x": 2143, "y": 401},
+        "brightness": 253.3,
+        "active": True,
+        "counted": True,
+    }
     assert payload["rarity_result"]["label"] == "other"
     assert payload["rarity_result"]["score"] == 0.9
     assert payload["rarity_result"]["roi"] == {
@@ -1447,3 +1484,68 @@ def test_draggable_engine_emits_debug_events(
         for kind, data, _frame in sink.events
         if kind == "row_alignment"
     )
+
+
+def test_progressive_drag_captures_frame_before_extra_scroll(
+    mock_scanner_context, mock_profile
+):
+    """额外滚动前要留下中间帧，供区分原始拖动与额外拖动各造成了多少位移。"""
+
+    class Sink:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, kind, data=None, frame=None):
+            self.events.append((kind, data or {}, frame))
+
+    class FakeWindowActions:
+        def __init__(self):
+            self.calls = 0
+
+        def progressive_drag(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return 153, True
+            return kwargs.get("max_drag", 0), False
+
+        def wait(self, _seconds):
+            pass
+
+    sink = Sink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(1920, 1080),
+        window_actions=FakeWindowActions(),
+        user_setting_manager=MagicMock(),
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    distance, is_last_page = engine._progressive_drag(
+        Point(750, 870),
+        Point(750, 50),
+        None,
+        threading.Event(),
+        step=50,
+        max_drag=820,
+        row_height=155,
+        page=5,
+    )
+
+    assert distance == 308
+    assert is_last_page is True
+    extra = [
+        (kind, data, frame)
+        for kind, data, frame in sink.events
+        if kind == "scroll_extra_row"
+    ]
+    assert len(extra) == 1
+    _kind, data, frame = extra[0]
+    assert data["page"] == 5
+    assert data["raw_distance"] == 153
+    assert data["extra_drag"] == 155
+    assert frame is not None
+    assert frame.shape == (1080, 1920, 3)
+
+    kinds = [kind for kind, _data, _frame in sink.events]
+    assert kinds.index("scroll_extra_row") < kinds.index("scroll_end")

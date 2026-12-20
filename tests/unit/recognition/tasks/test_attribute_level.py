@@ -115,6 +115,54 @@ def test_reads_levels_at_nominal_positions():
     assert recognize(build_panel((6, 2, 1))) == [6, 2, 1]
 
 
+def test_debug_out_records_nominal_sampled_and_brightness():
+    """调试输出要能还原每个亮点的标称点、实际采样点与阈值判定。"""
+    offset = Point(0, 3)
+    image = build_panel((3, 2, 1), offset)
+    recognizer = AttributeLevelRecognizer(
+        "AttributeLevelRecognizer", build_attribute_level_recognizer_profile()
+    )
+    debug_out: list[dict[str, object]] = []
+
+    levels = recognizer.recognize_levels(
+        image, RESOLUTION_PROFILE, debug_out=debug_out
+    )
+
+    assert levels == [3, 2, 1]
+    assert [row["slot"] for row in debug_out] == [0, 1, 2]
+    assert [row["level"] for row in debug_out] == [3, 2, 1]
+    assert debug_out[0]["active_count"] == 3
+    assert debug_out[0]["search_dx"] == 5
+    assert debug_out[0]["search_dy"] == 5
+    assert debug_out[0]["sample_radius"] == 2
+
+    first_row = debug_out[0]
+    points = first_row["points"]
+    assert isinstance(points, list)
+    assert len(points) == 6
+
+    nominal = POSITIONS[0][0]
+    first_point = points[0]
+    assert first_point["nominal"] == {"x": nominal.x, "y": nominal.y}
+    sampled = first_point["sampled"]
+    assert isinstance(sampled, dict)
+    assert abs(sampled["x"] - nominal.x) <= 5
+    assert abs(sampled["y"] - nominal.y) <= 5
+    assert first_point["brightness"] > first_row["threshold"]
+    assert first_point["active"] is True
+    assert first_point["counted"] is True
+    assert first_point["search_region"] == {
+        "x0": nominal.x - 5,
+        "y0": nominal.y - 5,
+        "x1": nominal.x + 6,
+        "y1": nominal.y + 6,
+    }
+
+    dark = points[3]
+    assert dark["active"] is False
+    assert dark["counted"] is False
+
+
 def test_returns_none_when_no_dot_is_lit():
     # 全暗时返回 None，而不是把背景噪声当成 +1
     assert recognize(build_panel((0, 0, 0))) == [None, None, None]

@@ -90,6 +90,8 @@ def test_build_layout_meta_has_viewer_geometry():
     }
     assert len(layout["essence_icon_x_list"]) == 9
     assert len(layout["essence_icon_y_list"]) == 5
+    assert len(layout["STATS_LEVEL_ICON_POINTS"]) == 3
+    assert layout["STATS_LEVEL_ICON_POINTS"][0][0] == {"x": 1503, "y": 399}
 
 
 def test_trace_recorder_links_decision_to_recognition_frame(tmp_path):

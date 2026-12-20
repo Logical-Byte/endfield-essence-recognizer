@@ -77,6 +77,17 @@ _HIGH_THRESHOLD = 0.45
 _UNDETERMINED_SCORE = -1.0
 
 
+def marker_search_window(center: Point) -> tuple[int, int, int, int]:
+    """返回以格子点击坐标为准的角标搜索窗 ``(x0, y0, x1, y1)``。
+
+    坐标为逻辑像素，右/下边界不含（与图像切片语义一致）。调用方与调试
+    查看器应使用同一个窗口定义，避免两边各自维护偏移常量。
+    """
+    x0 = center.x + _SEARCH_OFFSET_X
+    y0 = center.y + _SEARCH_OFFSET_Y
+    return x0, y0, x0 + _SEARCH_WIDTH, y0 + _SEARCH_HEIGHT
+
+
 class SkipMarkerDetector:
     """检测未点开卡片上的"已操作"标记（锁定 / 弃用）。"""
 
@@ -154,17 +165,16 @@ class SkipMarkerDetector:
         Returns:
             没有任何模板可比（未加载或搜索窗越界）时返回 ``(None, _UNDETERMINED_SCORE)``。
         """
-        x0 = center.x + _SEARCH_OFFSET_X
-        y0 = center.y + _SEARCH_OFFSET_Y
+        x0, y0, x1, y1 = marker_search_window(center)
         # 负索引会从图像末尾反向切片，取到无关像素；必须显式拒绝越界窗口
         if (
             x0 < 0
             or y0 < 0
-            or x0 + _SEARCH_WIDTH > frame.shape[1]
-            or y0 + _SEARCH_HEIGHT > frame.shape[0]
+            or x1 > frame.shape[1]
+            or y1 > frame.shape[0]
         ):
             return None, _UNDETERMINED_SCORE
-        patch = frame[y0 : y0 + _SEARCH_HEIGHT, x0 : x0 + _SEARCH_WIDTH]
+        patch = frame[y0:y1, x0:x1]
 
         best_label: SkipMarkerLabel | None = None
         best_score = _UNDETERMINED_SCORE

@@ -37,6 +37,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -56,6 +57,7 @@ from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
     _UNDETERMINED_SCORE,
     SkipMarkerDetector,
     SkipMarkerLabel,
+    marker_search_window,
 )
 from endfield_essence_recognizer.core.window.scaling import compute_logical_size
 
@@ -302,6 +304,15 @@ class TestMarkerGeometry:
         assert round(columns[1] - columns[0]) == 155
         if len(rows) >= 2:
             assert round(rows[1] - rows[0]) == 155
+
+    def test_marker_search_window_matches_constants(self) -> None:
+        center = Point(133, 202)
+        assert marker_search_window(center) == (
+            center.x + _SEARCH_OFFSET_X,
+            center.y + _SEARCH_OFFSET_Y,
+            center.x + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+            center.y + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -571,6 +582,72 @@ class TestSkipMarkerDetector:
         failing.load_templates()
 
         assert not failing.loaded
+
+
+def test_debug_scan_emits_windows_and_scores(detector: SkipMarkerDetector) -> None:
+    """调试路径要为每格发出搜索窗和两类模板分数，且与正式跳过结果一致。"""
+    from endfield_essence_recognizer.core.scanner.engine import detect_skipped_cells
+    from endfield_essence_recognizer.schemas.user_setting import UserSetting
+
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(profile, {(0, 0), (1, 2)}, _delete_template())
+
+    class _FrameSource:
+        def screenshot(self):
+            return page
+
+    events: list[tuple[str, dict[str, object], object | None]] = []
+    skipped = detect_skipped_cells(
+        _FrameSource(),
+        SimpleNamespace(skip_marker_detector=detector),
+        profile,
+        UserSetting(
+            skip_locked_essence=True,
+            skip_deprecated_essence=True,
+        ),
+        debug_emit=lambda kind, data, frame: events.append((kind, data, frame)),
+        page=3,
+        reason="page_start",
+    )
+
+    assert skipped == {
+        (0, 0): SkipMarkerLabel.DEPRECATED,
+        (1, 2): SkipMarkerLabel.DEPRECATED,
+    }
+    assert len(events) == 1
+    kind, data, frame = events[0]
+    assert kind == "skip_marker_scan"
+    assert frame is page
+    assert data["page"] == 3
+    assert data["reason"] == "page_start"
+    assert data["threshold"] == _HIGH_THRESHOLD
+    assert data["marked_count"] == 2
+    assert data["enabled_labels"] == ["已锁定", "已弃用"]
+
+    cells = data["cells"]
+    assert isinstance(cells, list)
+    assert len(cells) == 6
+
+    hit = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 0))
+    assert hit["skipped"] is True
+    assert hit["label"] == "已弃用"
+    assert hit["window"] == {
+        "x0": 90 + _SEARCH_OFFSET_X,
+        "y0": 93 + _SEARCH_OFFSET_Y,
+        "x1": 90 + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+        "y1": 93 + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+    }
+    assert hit["deprecated_score"] >= _HIGH_THRESHOLD
+
+    clean = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 1))
+    assert clean["skipped"] is False
+    assert clean["label"] is None
+    assert clean["lock_score"] < _HIGH_THRESHOLD
+    assert clean["deprecated_score"] < _HIGH_THRESHOLD
 
 
 # ---------------------------------------------------------------------------
