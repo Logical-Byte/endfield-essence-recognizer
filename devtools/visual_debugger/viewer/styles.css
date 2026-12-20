@@ -180,6 +180,7 @@ button:hover { border-color: #48617f; background: #263345; }
 }
 .kind-dot.cell { background: #7aa2f7; }
 .kind-dot.page { background: var(--good); }
+.kind-dot.marker { background: #c792ea; }
 .kind-dot.scroll { background: var(--warn); }
 .kind-dot.error { background: var(--bad); }
 
@@ -365,6 +366,20 @@ details.raw {
   padding-top: 8px;
 }
 details.raw summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.nested-details {
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.nested-details > summary {
+  cursor: pointer;
+  color: #9fb6d4;
+  font-size: 12px;
+}
+.nested-details[open] > summary {
+  margin-bottom: 4px;
+}
 details.raw pre {
   margin: 8px 0 0;
   padding: 8px;
@@ -434,6 +449,65 @@ details.raw pre {
   stroke-width: 2.5;
   stroke-dasharray: 7 5;
   vector-effect: non-scaling-stroke;
+}
+
+.overlay .marker-window {
+  fill: rgba(199, 146, 234, 0.03);
+  stroke: rgba(199, 146, 234, 0.65);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+.overlay .marker-window:hover {
+  fill: rgba(199, 146, 234, 0.14);
+  stroke: #c792ea;
+  stroke-width: 1.8;
+}
+.overlay .marker-window.marker-hit {
+  fill: rgba(255, 180, 84, 0.14);
+  stroke: var(--warn);
+  stroke-width: 1.8;
+  stroke-dasharray: none;
+}
+.overlay .marker-window.marker-hit:hover {
+  fill: rgba(255, 180, 84, 0.24);
+}
+
+.overlay .level-search {
+  fill: rgba(77, 163, 255, 0.04);
+  stroke: rgba(77, 163, 255, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  vector-effect: non-scaling-stroke;
+}
+.overlay .level-search:hover {
+  stroke: #4da3ff;
+  stroke-width: 1.6;
+}
+.overlay .level-search.active {
+  fill: rgba(255, 209, 102, 0.08);
+  stroke: rgba(255, 209, 102, 0.65);
+}
+.overlay .level-nominal {
+  stroke: #c8d6e8;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.overlay .level-point {
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.overlay .level-point.active {
+  fill: #ffd166;
+  stroke: #fff3c4;
+}
+.overlay .level-point.inactive {
+  fill: rgba(18, 22, 29, 0.65);
+  stroke: #8ea0b8;
+}
+.overlay .level-point:hover {
+  stroke: #ffffff;
 }
 
 .overlay .selected-cell {

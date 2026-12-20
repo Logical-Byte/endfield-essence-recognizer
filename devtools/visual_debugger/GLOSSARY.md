@@ -12,13 +12,13 @@
 | **event（事件）** | 扫描流程在某个关键节点写入的结构化记录，如一次识别、一次翻页、一次行对齐 | 不是日志文本行；每个事件有 `seq`、`kind`、`data` |
 | **frame（帧）** | 某个事件对应的游戏窗口截图（逻辑坐标，与识别器输入一致） | 不是每帧都存；拖拽过程默认不逐帧存图 |
 
-**不是所有事件都有帧。** `recognition`、`page_start`、`recognition` 的 `cell_decision` 等有帧；`row_alignment`、`gap_detection`、`scroll_end` 等通常没有。查看器会为无帧事件选择“最近的前一张帧”，并把当前事件的数值叠加/展示在详情面板里。
+**不是所有事件都有帧。** `recognition`、`page_start`、`cell_decision`、`scroll_extra_row`（额外滚动开始前）等有帧；`row_alignment`、`gap_detection`、`scroll_end` 等通常没有。查看器会为无帧事件选择“最近的前一张帧”，并把当前事件的数值叠加/展示在详情面板里。
 
 ## 2. 采集模式与回放
 
 | 术语 | 含义 |
 | --- | --- |
-| **事件触发抓帧** | 只在程序真正做事时保存截图：每次识别、翻页前后、对齐/过冲等关键步骤；空闲不截，不连续录屏 |
+| **事件触发抓帧** | 只在程序真正做事时保存截图：每次识别、翻页前、原始拖动结束/额外滚动开始前、翻页后、对齐/过冲等关键步骤；空闲不截，不连续录屏 |
 | **识别帧** | `recognize_essence` 实际使用的整帧截图（BGR，逻辑缩放后），即程序当时“看到”的内容 |
 | **页面帧（page_start）** | 每页开始扫描前保存的整页画面，用于观察整页卡片布局、跳过标记与漏点击 |
 | **离线只读回放** | 读取已保存的 trace，在浏览器中按事件逐帧查看，不重新打开游戏、不重新跑识别 |
@@ -44,7 +44,7 @@
 - `engine`：创建扫描的引擎类名（当前为 `DraggableScannerEngine`）。
 - `safe_mode` / `apply_actions`：本次是否为安全模式、是否真实执行动作。
 - `physical_size` / `logical_size` / `scale_factor`：物理窗口到识别逻辑坐标的缩放信息。
-- `layout`：当前分辨率布局几何（`essence_icon_x_list`、`essence_icon_y_list`、各 ROI、拖动起点/终点、滚动条检测点等），全部为逻辑坐标。
+- `layout`：当前分辨率布局几何（`essence_icon_x_list`、`essence_icon_y_list`、各 ROI、`STATS_LEVEL_ICON_POINTS`、拖动起点/终点、滚动条检测点等），全部为逻辑坐标。
 - `settings`：本次使用的 `UserSetting` 快照。
 
 每个事件顶层的固定字段：
@@ -69,6 +69,7 @@
 | --- | --- | --- | --- |
 | `scan_start` | 开始执行扫描 | `engine` | 无 |
 | `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
+| `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`） | 有（检测实际使用的整页截图） |
 | `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径） | 有 |
 | `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason` | 有 |
 | `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
@@ -76,6 +77,8 @@
 | `last_page_skip_rows` | 末页根据实际拖动距离计算要跳过前面几行 | `page`、`actual_drag`、`row_height`、`total_rows`、`skip_rows`、`start_row` | 无 |
 
 `page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
+
+`skip_marker_scan` 是调试专用的“检测过程”事件：正式流程仍以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为最终跳过结果。`skip_marker_scan.cells` 为 5 行 × 列数（当前 13 列）的**当前配置网格**逐格结果；末页发生整页偏移时，这些窗口也会跟着偏移，正好用于暴露“网格与画面错位”。
 
 ### 4.2 逐格识别与判定
 
@@ -98,6 +101,7 @@
 
 - `essence`：`EssenceData` 的序列化：`stats`、`stat_types`、`levels`、`rarity`、`abandon_label`、`lock_label`。
 - `attributes`：每个属性槽一个对象，含 `slot`、`roi`、`stat_id`、`stat_name`、`level`、`score`。
+- `level_detection`：等级亮点调试明细；`rows` 每行对应一个属性槽，含 `level`、`active_count`、`row_max`、`threshold`、`search_dx`/`search_dy`、`sample_radius` 与 `points`。每个点含 `nominal`（标称点）、`sampled`（实际最亮采样点）、`search_region`、`brightness`、`active`（亮度是否超过阈值）与 `counted`（是否计入连续亮点等级）。旧 trace 可能没有该字段。
 - `rarity_result` / `abandon_result` / `lock_result`：`label`、`score`、`roi`。
 - 分数是识别置信度（匹配分数/颜色判定分数），不是“是否正确”的概率；阈值判定由后端术语表解释。
 
@@ -107,7 +111,7 @@
 | --- | --- | --- | --- |
 | `scroll_start` | 开始一次渐进拖动翻页前 | `page`、`drag_start`、`drag_end`、`step`、`max_drag`、`row_height`、`scrollbar_check_pos`、`row_alignment_enabled` | 有（翻页前） |
 | `scroll_end` | `_progressive_drag` 结束 | `raw_distance`、`extra_drag`、`final_distance`、`stopped_early`、`is_last_page`、`row_height`、`step`、`max_drag` | 无 |
-| `scroll_extra_row` | 检测到滚动条到底后额外滚动一整行 | `reason`、`raw_distance`、`extra_drag`、`row_height` | 无 |
+| `scroll_extra_row` | 检测到滚动条到底后、执行额外滚动一整行**之前** | `page`、`reason`、`raw_distance`、`extra_drag`、`row_height` | 有（额外滚动开始前，惯性等待之后） |
 | `scroll_after` | 翻页稳定后、行对齐之前 | `page`、`from_page`、`actual_distance`、`is_last_page`、`stop_requested`、`row_alignment_enabled` | 有（翻页后） |
 | `gap_detection` | 暗带检测尝试（含失败原因） | `reason`、`row_height`、`expected_gap_centers`、`actual_gap_centers`、`valid_centers`、`offsets`、`median_offset`、`result` | 无 |
 | `row_alignment` | 行对齐决策与应用结果 | `row_height`、`offset`、`min_adjust`、`max_adjust`、`adjust`、`applied`、`clamped`、`reason` | 无 |
@@ -128,6 +132,8 @@
 
 `first_row_check` 的 `all_duplicate` 为 true 且开启了 `fix_page_flip_overscroll` 时，才会出现 `overscroll_correction` 与 `skip_markers_recheck` 的完整序列。
 
+`scroll_extra_row` 的帧是**原始拖动结束、额外滚动开始前**的画面。要判断“第一段渐进拖动有没有推动画面、是不是靠额外拖动才翻过去”，应比较 `scroll_start`（拖动前）→ `scroll_extra_row`（额外滚动前）→ `scroll_after`（额外滚动后）三帧；只看 `scroll_start` 与 `scroll_after` 无法区分两段拖动各自的贡献。
+
 ## 5. 查看器术语
 
 | 术语 | 含义 |
@@ -135,11 +141,13 @@
 | **事件时间线** | 左侧按钮列表；每个按钮对应一个 `events.jsonl` 事件，可用筛选与翻页跳转 |
 | **有效帧 / 最近帧** | 当前事件自身没有 `frame` 时，查看器按规则回退：`cell_click` 优先找同格下一次识别帧；其余事件找最近的前一条带帧事件 |
 | **网格层** | 按 `meta.layout` 的 `essence_icon_x_list`/`essence_icon_y_list` 画卡片格子；悬停显示该格到当前事件为止的识别/判定摘要 |
+| **角标检测层** | 画最近一次 `skip_marker_scan` 每格的 43×41 搜索窗；命中格高亮；悬停显示锁定/弃用分、阈值与是否跳过 |
 | **识别区域层** | 画 `recognition` 中的属性/稀有度/锁定/弃用 ROI 框与标签；悬停看分数和区域 |
+| **等级亮点层** | 画 `recognition.data.level_detection` 中每个等级亮点的标称点（十字）、搜索窗与采样点（圆点）；悬停显示亮度/阈值/是否计入等级 |
 | **跳过标记层** | 画 `page_start`/`skip_markers_recheck` 中扫描前跳过的格子（已锁定/已弃用） |
 | **判定层** | 高亮当前选中事件对应的格子，并按 `cell_decision` 的判定结果着色；数据面板给出分类/认领/动作详情 |
 | **翻页/对齐层** | 画拖动箭头、滚动条检测点、期望间隙（蓝虚线）、实际暗带（橙实线）与修正箭头；`row_alignment` 会复用前一条 `gap_detection` 的线 |
-| **控制台/详情面板** | 右侧区域；显示识别表格、判定字段、翻页/对齐字段与完整原始 JSON |
+| **控制台/详情面板** | 右侧区域；显示识别/等级亮点表格、角标检测分数、判定字段、翻页/对齐字段与完整原始 JSON |
 | **`?event=<seq>`** | 查看器 URL 参数；直接打开指定 `seq` 的事件，便于分享/复现 |
 
 ## 6. AI 容易误解的地方
@@ -156,6 +164,10 @@
 10. **把 `page` 字段套到所有事件**：`gap_detection`、`row_alignment`、`scroll_end` 等没有页上下文的 `page` 可能为 `null`；查看器用有效帧或上下文估计网格。
 11. **把 `seq` 当数组下标**：`seq` 从 1 开始，通常等于事件在文件中的顺序，但直接查数组要用“seq-1”或映射；`?event=` 查的是 `seq`。
 12. **把 `row_alignment` 的 `applied` 当绝对方向**：`applied` 的符号表示修正方向（`adjust > 0` 向上拖，`adjust < 0` 向下拖），不是“恒定向上的距离”。
+13. **把 `skip_marker_scan.cells[].skipped` 当最终判定**：它是本次角标检测的逐格结果；最终跳过格子以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为准。`skipped=false` 只表示继续点击识别，并不表示该格一定干净。
+14. **把 `level_detection.points[].active` 当成已计入等级**：`active` 是单点亮暗（亮度是否超过阈值），`counted` 才是“连续亮点并计入等级”。遇到第一个暗点后，后面的点即使亮也不会再计入。
+15. **把 `level_detection` 的 `nominal` 当实际采样点**：`nominal` 是布局标称坐标；`sampled` 是搜索窗内找到的最亮采样中心；`search_region` 是标称点周围的搜索范围。
+16. **把 `scroll_extra_row` 的帧当额外滚动后**：它的帧是额外滚动**之前**（原始拖动结束、惯性等待之后）；额外滚动后的画面看 `scroll_after` 或下一页 `page_start`。
 
 ## 7. 代码入口
 
@@ -167,6 +179,8 @@
 | `viewer/index.html`、`viewer/app.js`、`viewer/styles.css` | 离线查看器 |
 | `../../src/endfield_essence_recognizer/core/scanner/debug_trace.py` | 正式扫描侧的可选调试接收器协议（`ScannerDebugSink`） |
 | `../../src/endfield_essence_recognizer/core/scanner/engine.py` | 各调试事件的产生点；只在显式传入 `debug_sink` 时工作 |
+| `../../src/endfield_essence_recognizer/core/recognition/tasks/skip_marker.py` | 角标模板块、搜索窗定义 `marker_search_window` 与逐格打分 |
+| `../../src/endfield_essence_recognizer/core/recognition/tasks/attribute_level.py` | 等级亮点识别；调试模式下通过 `debug_out` 返回采样点/亮度明细 |
 
 ## 8. 维护约定
 

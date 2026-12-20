@@ -54,7 +54,9 @@
     nextBtn: $("nextBtn"),
     toggleOverlay: $("toggleOverlay"),
     layerGrid: $("layerGrid"),
+    layerMarker: $("layerMarker"),
     layerRecognition: $("layerRecognition"),
+    layerLevel: $("layerLevel"),
     layerSkip: $("layerSkip"),
     layerDecision: $("layerDecision"),
     layerScroll: $("layerScroll"),
@@ -78,7 +80,9 @@
     showOverlay: true,
     layers: {
       grid: true,
+      marker: true,
       recognition: true,
+      level: true,
       skip: true,
       decision: true,
       scroll: true,
@@ -419,6 +423,17 @@
     return cells;
   }
 
+  function getLatestSkipMarkerScan(page, uptoSeq) {
+    if (page === null || page === undefined) return null;
+    let latest = null;
+    for (const event of state.events) {
+      if (event.seq > uptoSeq) break;
+      if (event.page !== page) continue;
+      if (event.kind === "skip_marker_scan") latest = event;
+    }
+    return latest;
+  }
+
   function findPreviousKind(kind, beforeIndex) {
     for (let i = beforeIndex - 1; i >= 0; i--) {
       if (state.events[i].kind === kind) return state.events[i];
@@ -443,6 +458,8 @@
         return `扫描结束（${data.status ?? "unknown"}）`;
       case "page_start":
         return `第 ${page} 页开始`;
+      case "skip_marker_scan":
+        return `第 ${page} 页 角标检测（命中 ${data.marked_count ?? 0}）`;
       case "cell_click":
         return `第 ${page} 页 ${cell} 点击`;
       case "recognition":
@@ -460,7 +477,7 @@
       case "scroll_end":
         return `翻页结束：${data.final_distance ?? "?"}px`;
       case "scroll_extra_row":
-        return `末页额外滚动 ${data.extra_drag ?? "?"}px`;
+        return `滚动到底（额外滚动前 ${data.extra_drag ?? "?"}px）`;
       case "row_alignment": {
         const applied = data.applied ?? 0;
         return `行对齐：${data.reason ?? "unknown"}${
@@ -514,12 +531,22 @@
     if (event.kind === "row_alignment" && event.data?.reason) {
       bits.push(event.data.reason);
     }
+    if (event.kind === "skip_marker_scan") {
+      const total = Array.isArray(event.data?.cells)
+        ? event.data.cells.length
+        : 0;
+      bits.push(`命中 ${event.data?.marked_count ?? 0}/${total} 格`);
+    }
+    if (event.kind === "scroll_extra_row") {
+      bits.push(`原始拖动 ${event.data?.raw_distance ?? "?"}px`);
+    }
     return bits.join(" · ");
   }
 
   function eventCategory(event) {
     if (CELL_KINDS.has(event.kind)) return "cell";
     if (SCROLL_KINDS.has(event.kind)) return "scroll";
+    if (event.kind === "skip_marker_scan") return "marker";
     if (event.kind === "scan_end" && event.data?.status === "error") {
       return "error";
     }
@@ -821,6 +848,33 @@
         : [];
       html += sectionTitle(`扫描前跳过标记（${skipped.length} 格）`);
       html += skipCellsTable(skipped);
+    } else if (kind === "skip_marker_scan") {
+      html += sectionTitle("角标检测");
+      html += kvText("页号", event.page, "page");
+      html += kvText("原因", data.reason, "reason");
+      html += kvText("阈值", fmtScore(data.threshold), "threshold");
+      html += kvRow(
+        "启用类型",
+        htmlValue(data.enabled_labels),
+        "enabled_labels"
+      );
+      html += kvRow(
+        "可用模板",
+        htmlValue(data.usable_labels),
+        "usable_labels"
+      );
+      const cells = Array.isArray(data.cells) ? data.cells : [];
+      const hits = cells.filter((cell) => cell.skipped === true);
+      html += kvRow(
+        "命中",
+        `${hits.length} / ${cells.length}`,
+        "marked_count / cells.length"
+      );
+      html += sectionTitle(`命中格子（${hits.length} 格）`);
+      html += markerCellsTable(hits);
+      html += `<details class="nested-details"><summary>全部 ${cells.length} 格分数</summary>${markerCellsTable(
+        cells
+      )}</details>`;
     } else if (kind === "scan_start" || kind === "scan_end") {
       html += sectionTitle("扫描");
       html += kvText("引擎", data.engine, "engine");
@@ -881,7 +935,8 @@
         "row_alignment_enabled"
       );
     } else if (kind === "scroll_extra_row") {
-      html += sectionTitle("末页额外滚动");
+      html += sectionTitle("滚动到底（额外滚动前）");
+      html += '<div class="muted" style="margin:6px 0">本事件帧为原始拖动结束、额外滚动开始前的画面；额外滚动后的画面看 scroll_after 或下一页 page_start。</div>';
       html += kvText("原因", data.reason, "reason");
       html += kvText("原始距离", data.raw_distance, "raw_distance");
       html += kvText("额外滚动", data.extra_drag, "extra_drag");
@@ -959,6 +1014,26 @@
     return `<table class="data-table"><thead><tr><th>行</th><th>列</th><th>标记</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 
+  function markerCellsTable(cells) {
+    if (!Array.isArray(cells) || !cells.length) {
+      return '<div class="muted">无</div>';
+    }
+    const rows = cells
+      .map(
+        (cell) =>
+          `<tr><td>R${Number(cell.row) + 1}C${Number(cell.col) + 1}</td>` +
+          `<td>${escapeHtml(fmtMarkerScore(cell.lock_score))}</td>` +
+          `<td>${escapeHtml(fmtMarkerScore(cell.deprecated_score))}</td>` +
+          `<td>${
+            cell.skipped === true
+              ? skipBadge(cell.label || "已标记")
+              : '<span class="muted">—</span>'
+          }</td></tr>`
+      )
+      .join("");
+    return `<table class="data-table"><thead><tr><th>格</th><th>锁定分</th><th>弃用分</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
   function recognitionSummaryHtml(data) {
     const essence = data.essence || {};
     const attributes = Array.isArray(data.attributes) ? data.attributes : [];
@@ -1034,6 +1109,54 @@
       }`,
       "lock_result"
     );
+    if (data.level_detection) {
+      html += levelDetectionSummaryHtml(data.level_detection);
+    }
+    return html;
+  }
+
+  function levelDetectionSummaryHtml(levelDetection) {
+    const rows = Array.isArray(levelDetection?.rows)
+      ? levelDetection.rows
+      : [];
+    if (!rows.length) return "";
+    let html = `<details class="nested-details"><summary>等级亮点检测（${rows.length} 行）</summary>`;
+    const summaryRows = rows
+      .map((row) => {
+        const slot = Number(row.slot ?? 0) + 1;
+        return (
+          `<tr><td>${slot}</td><td>${
+            row.level === null || row.level === undefined
+              ? "?"
+              : `+${row.level}`
+          }</td>` +
+          `<td>${escapeHtml(row.active_count ?? "—")}</td>` +
+          `<td>${escapeHtml(fmtScore(row.threshold))}</td>` +
+          `<td>${escapeHtml(fmtScore(row.row_max))}</td></tr>`
+        );
+      })
+      .join("");
+    html += `<table class="data-table"><thead><tr><th>槽位</th><th>等级</th><th>连续亮点</th><th>阈值</th><th>本行最亮</th></tr></thead><tbody>${summaryRows}</tbody></table>`;
+    for (const row of rows) {
+      const points = Array.isArray(row.points) ? row.points : [];
+      if (!points.length) continue;
+      const slot = Number(row.slot ?? 0) + 1;
+      const pointRows = points
+        .map(
+          (point, index) =>
+            `<tr><td>${index + 1}</td>` +
+            `<td>${escapeHtml(fmtPoint(point.nominal))}</td>` +
+            `<td>${escapeHtml(fmtPoint(point.sampled))}</td>` +
+            `<td>${escapeHtml(fmtScore(point.brightness))}</td>` +
+            `<td>${point.active ? "亮" : "暗"}</td>` +
+            `<td>${point.counted ? "是" : "否"}</td></tr>`
+        )
+        .join("");
+      html +=
+        `<details class="nested-details"><summary>等级槽 ${slot} 采样点（${points.length}）</summary>` +
+        `<table class="data-table"><thead><tr><th>#</th><th>标称</th><th>采样</th><th>亮度</th><th>亮暗</th><th>计入</th></tr></thead><tbody>${pointRows}</tbody></table></details>`;
+    }
+    html += "</details>";
     return html;
   }
 
@@ -1354,11 +1477,17 @@
     if (state.layers.grid) {
       drawGrid(layout, page, selected.seq);
     }
+    if (state.layers.marker) {
+      drawMarkerScan(layout, page, selected.seq);
+    }
     if (state.layers.skip) {
       drawSkips(layout, page, selected.seq);
     }
     if (state.layers.recognition && recognition) {
       drawRecognition(recognition);
+    }
+    if (state.layers.level && recognition) {
+      drawLevelPoints(recognition);
     }
     if (state.layers.decision) {
       drawSelectedCell(
@@ -1433,6 +1562,131 @@
         Math.max(15, geometry.y - geometry.h / 2 + 16),
         true
       );
+    }
+  }
+
+  function fmtMarkerScore(score) {
+    if (typeof score !== "number" || !Number.isFinite(score)) return "—";
+    if (score < 0) return "越界/无法判断";
+    return score.toFixed(3);
+  }
+
+  function markerCellTooltip(cell, data) {
+    const row = Number(cell.row) + 1;
+    const col = Number(cell.col) + 1;
+    const result =
+      cell.skipped === true
+        ? `${skipBadge(cell.label || "已标记")} 跳过（不点击、不识别）`
+        : "未跳过（继续点击识别）";
+    return (
+      `<b>第 ${row} 行 第 ${col} 列 · 角标搜索窗</b>` +
+      `<div class="tip-row">窗口：${escapeHtml(fmtRect(cell.window))}</div>` +
+      `<div class="tip-row">锁定分：${escapeHtml(
+        fmtMarkerScore(cell.lock_score)
+      )}</div>` +
+      `<div class="tip-row">弃用分：${escapeHtml(
+        fmtMarkerScore(cell.deprecated_score)
+      )}</div>` +
+      `<div class="tip-row">阈值：${escapeHtml(fmtScore(data.threshold))}</div>` +
+      `<div class="tip-row">结果：${result}</div>`
+    );
+  }
+
+  function drawMarkerScan(layout, page, uptoSeq) {
+    const scan = getLatestSkipMarkerScan(page, uptoSeq);
+    if (!scan) return;
+    const cells = Array.isArray(scan.data?.cells) ? scan.data.cells : [];
+    for (const cell of cells) {
+      const window = roiToRect(cell.window);
+      if (!window) continue;
+      const hit = cell.skipped === true;
+      const element = svgEl("rect", {
+        x: window.x0,
+        y: window.y0,
+        width: Math.max(1, window.x1 - window.x0),
+        height: Math.max(1, window.y1 - window.y0),
+        rx: 2,
+        class: `marker-window${hit ? " marker-hit" : ""}`,
+      });
+      makeInteractive(element, markerCellTooltip(cell, scan.data || {}));
+      dom.overlay.appendChild(element);
+    }
+  }
+
+  function levelPointTooltip(point, row, index) {
+    const slot = Number(row.slot ?? 0) + 1;
+    const nominal = toPoint(point.nominal);
+    const sampled = toPoint(point.sampled);
+    const shiftText =
+      nominal && sampled
+        ? ` <span class="muted">偏移 (${sampled.x - nominal.x}, ${
+            sampled.y - nominal.y
+          })</span>`
+        : "";
+    return (
+      `<b>等级槽 ${slot} · 第 ${index + 1} 个亮点</b>` +
+      `<div class="tip-row">标称：${escapeHtml(
+        fmtPoint(nominal)
+      )} · 采样：${escapeHtml(fmtPoint(sampled))}${shiftText}</div>` +
+      `<div class="tip-row">亮度：${escapeHtml(
+        fmtScore(point.brightness)
+      )} · 阈值：${escapeHtml(
+        fmtScore(row.threshold)
+      )} · 本行最亮：${escapeHtml(fmtScore(row.row_max))}</div>` +
+      `<div class="tip-row">亮暗：${point.active ? "亮色" : "暗色"} · 计入等级：${
+        point.counted ? "是" : "否"
+      }</div>` +
+      `<div class="tip-row muted">搜索窗：${escapeHtml(
+        fmtRect(point.search_region)
+      )} · 采样半径：${escapeHtml(row.sample_radius ?? "—")}</div>`
+    );
+  }
+
+  function drawLevelPoints(recognition) {
+    const rows = Array.isArray(recognition?.data?.level_detection?.rows)
+      ? recognition.data.level_detection.rows
+      : [];
+    for (const row of rows) {
+      const points = Array.isArray(row.points) ? row.points : [];
+      for (let index = 0; index < points.length; index++) {
+        const point = points[index];
+        const tooltip = levelPointTooltip(point, row, index);
+        const search = roiToRect(point.search_region);
+        if (search) {
+          const box = svgEl("rect", {
+            x: search.x0,
+            y: search.y0,
+            width: Math.max(1, search.x1 - search.x0),
+            height: Math.max(1, search.y1 - search.y0),
+            rx: 1,
+            class: `level-search${point.counted ? " active" : ""}`,
+          });
+          makeInteractive(box, tooltip);
+          dom.overlay.appendChild(box);
+        }
+        const nominal = toPoint(point.nominal);
+        if (nominal) {
+          dom.overlay.appendChild(
+            svgEl("path", {
+              d:
+                `M ${nominal.x - 6} ${nominal.y} L ${nominal.x + 6} ${nominal.y} ` +
+                `M ${nominal.x} ${nominal.y - 6} L ${nominal.x} ${nominal.y + 6}`,
+              class: "level-nominal",
+            })
+          );
+        }
+        const sampled = toPoint(point.sampled);
+        if (sampled) {
+          const dot = svgEl("circle", {
+            cx: sampled.x,
+            cy: sampled.y,
+            r: 8,
+            class: `level-point ${point.counted ? "active" : "inactive"}`,
+          });
+          makeInteractive(dot, tooltip);
+          dom.overlay.appendChild(dot);
+        }
+      }
     }
   }
 
@@ -1795,7 +2049,9 @@
     });
     const layerBindings = [
       ["layerGrid", "grid"],
+      ["layerMarker", "marker"],
       ["layerRecognition", "recognition"],
+      ["layerLevel", "level"],
       ["layerSkip", "skip"],
       ["layerDecision", "decision"],
       ["layerScroll", "scroll"],
