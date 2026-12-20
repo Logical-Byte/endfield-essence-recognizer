@@ -641,10 +641,14 @@
         return `第 ${page} 页 ${cell} 状态不确定`;
       case "scroll_start":
         return `第 ${page} 页 翻页开始`;
-      case "scroll_after":
-        return `第 ${data.from_page ?? "?"} → ${page} 页 翻页后画面`;
+      case "scroll_after": {
+        const measured = data.measured_displacement;
+        return `第 ${data.from_page ?? "?"} → ${page} 页 翻页后画面${
+          typeof measured === "number" ? `（实测 ${measured}px）` : ""
+        }`;
+      }
       case "scroll_end":
-        return `翻页结束：${data.final_distance ?? "?"}px`;
+        return `翻页结束：指令 ${data.final_distance ?? "?"}px`;
       case "scroll_extra_row":
         return `滚动到底（额外滚动前 ${data.extra_drag ?? "?"}px）`;
       case "row_alignment": {
@@ -661,8 +665,13 @@
         }`;
       case "overscroll_correction":
         return `过冲修正：${data.adjust_distance ?? "?"}px`;
-      case "last_page_skip_rows":
-        return `末页跳过前 ${data.skip_rows ?? 0} 行`;
+      case "last_page_skip_rows": {
+        const measured =
+          typeof data.measured_displacement === "number"
+            ? `实测 ${data.measured_displacement}px`
+            : "回退指令距离";
+        return `末页跳过前 ${data.skip_rows ?? 0} 行（${measured}）`;
+      }
       case "skip_markers_recheck":
         return "过冲后重检跳过标记";
       default:
@@ -736,6 +745,19 @@
     }
     if (event.kind === "scroll_extra_row") {
       bits.push(`原始拖动 ${event.data?.raw_distance ?? "?"}px`);
+    }
+    if (
+      event.kind === "scroll_after" &&
+      typeof event.data?.measured_displacement === "number"
+    ) {
+      bits.push(`实测位移 ${event.data.measured_displacement}px`);
+    }
+    if (event.kind === "last_page_skip_rows") {
+      bits.push(
+        event.data?.fallback
+          ? `回退指令距离${event.data?.fallback_reason ? `（${event.data.fallback_reason}）` : ""}`
+          : `实测 ${event.data?.measured_displacement ?? "?"}px`
+      );
     }
     const stale = staleInfoForEvent(event);
     if (stale) bits.push(`与事件 #${stale.previous.seq} 指纹相同`);
@@ -1368,9 +1390,9 @@
       }
     } else if (kind === "scroll_end") {
       html += sectionTitle("翻页结束");
-      html += kvText("原始拖动距离", data.raw_distance, "raw_distance");
-      html += kvText("额外滚动", data.extra_drag, "extra_drag");
-      html += kvText("最终距离", data.final_distance, "final_distance");
+      html += kvText("原始拖动距离（指令）", data.raw_distance, "raw_distance");
+      html += kvText("额外滚动（指令）", data.extra_drag, "extra_drag");
+      html += kvText("最终指令距离", data.final_distance, "final_distance");
       html += kvRow("提前停止", yesNo(data.stopped_early), "stopped_early");
       html += kvRow("是否末页", yesNo(data.is_last_page), "is_last_page");
       html += kvText("行高", data.row_height, "row_height");
@@ -1383,7 +1405,7 @@
         `第 ${data.from_page ?? "?"} 页 → 第 ${event.page ?? "?"} 页`,
         "from_page / page"
       );
-      html += kvText("拖动距离", data.actual_distance, "actual_distance");
+      html += kvText("指令距离", data.actual_distance, "actual_distance");
       html += kvRow("是否末页", yesNo(data.is_last_page), "is_last_page");
       html += kvRow(
         "停止请求已置位",
@@ -1395,6 +1417,8 @@
         yesNo(data.row_alignment_enabled),
         "row_alignment_enabled"
       );
+      html += sectionTitle("净位移测量");
+      html += scrollMeasurementHtml(data.measurement);
     } else if (kind === "scroll_extra_row") {
       html += sectionTitle("滚动到底（额外滚动前）");
       html += '<div class="muted" style="margin:6px 0">本事件帧为原始拖动结束、额外滚动开始前的画面；额外滚动后的画面看 scroll_after 或下一页 page_start。</div>';
@@ -1444,11 +1468,28 @@
     } else if (kind === "last_page_skip_rows") {
       html += sectionTitle("末页跳过行");
       html += kvText("页号", event.page, "page");
-      html += kvText("实际拖动", data.actual_drag, "actual_drag");
+      html += kvText("指令距离", data.actual_drag, "actual_drag");
+      html += kvText(
+        "实测净位移",
+        typeof data.measured_displacement === "number"
+          ? `${data.measured_displacement}px`
+          : null,
+        "measured_displacement"
+      );
       html += kvText("行高", data.row_height, "row_height");
       html += kvText("总行数", data.total_rows, "total_rows");
+      html += kvText("滚动行数", data.scrolled_rows, "scrolled_rows");
       html += kvText("计算跳过行数", data.skip_rows, "skip_rows");
       html += kvText("起始行", data.start_row, "start_row");
+      html += kvRow(
+        "计算口径",
+        data.fallback ? "指令距离回退" : "实测净位移",
+        "calculation / fallback"
+      );
+      if (data.fallback_reason) {
+        html += kvText("回退原因", data.fallback_reason, "fallback_reason");
+      }
+      html += scrollMeasurementHtml(data.measurement);
     } else {
       html += sectionTitle("事件数据");
       html += genericDataHtml(data);
@@ -1525,6 +1566,60 @@
       )
       .join("");
     return `<table class="data-table"><thead><tr><th>行/列</th><th>观测</th><th>白占比</th><th>平均亮度</th><th>按占用</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function scrollMeasurementHtml(measurement) {
+    if (!measurement) {
+      return '<div class="muted">本事件未记录净位移测量（旧 trace、非末页或测量未执行）。</div>';
+    }
+    let html = "";
+    html += kvRow("测量有效", yesNo(measurement.valid), "measurement.valid");
+    html += kvText(
+      "实测净位移",
+      typeof measurement.displacement === "number"
+        ? `${measurement.displacement}px`
+        : null,
+      "measurement.displacement"
+    );
+    html += kvText("原因", measurement.reason, "measurement.reason");
+    html += kvText("高置信条带支持", measurement.support, "measurement.support");
+    html += kvText(
+      "最高相关分",
+      fmtScore(measurement.peak_score),
+      "measurement.peak_score"
+    );
+    html += kvText(
+      "候选/纹理条带",
+      `${measurement.candidate_count ?? "?"} / ${measurement.strip_count ?? "?"}`,
+      "measurement.candidate_count / strip_count"
+    );
+    html += kvRow(
+      "预期位移区间",
+      `${escapeHtml(measurement.expected_min ?? "?")} .. ${escapeHtml(
+        measurement.expected_max ?? "∞"
+      )}px`,
+      "measurement.expected_min / expected_max"
+    );
+    const clusters = Array.isArray(measurement.clusters)
+      ? measurement.clusters
+      : [];
+    if (clusters.length) {
+      const rows = clusters
+        .map(
+          (cluster) =>
+            `<tr><td>${escapeHtml(cluster.displacement)}px${
+              cluster.selected ? "（选中）" : ""
+            }</td><td>${escapeHtml(cluster.support)}</td>` +
+            `<td>${escapeHtml(fmtScore(cluster.peak_score))}</td>` +
+            `<td>${escapeHtml(fmtScore(cluster.total_score))}</td>` +
+            `<td>${cluster.in_range ? "是" : "否"}</td></tr>`
+        )
+        .join("");
+      html += `<details class="nested-details"><summary>候选位移簇（${
+        clusters.length
+      } 个）</summary><table class="data-table"><thead><tr><th>位移</th><th>支持</th><th>最高分</th><th>总分</th><th>区间内</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    }
+    return html;
   }
 
   function markerCellsTable(cells) {

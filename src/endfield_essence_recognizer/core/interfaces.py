@@ -142,7 +142,8 @@ class WindowActions(Protocol):
 
         Returns:
             A tuple of (actual_drag_distance, stopped_early) where:
-            - actual_drag_distance: The actual distance dragged in pixels
+            - actual_drag_distance: The actual distance dragged in pixels,
+              including the step whose callback triggered an early stop.
             - stopped_early: True if the drag was stopped early by callback
         """
         ...

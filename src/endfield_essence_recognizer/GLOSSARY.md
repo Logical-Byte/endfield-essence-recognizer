@@ -414,10 +414,11 @@
 ### 6.3 翻页拖动、滚动条与“最后一页”
 
 - **拖动**：`DRAG_START_POS` → `DRAG_END_POS`（1080p 基准为 `(750, 870)` → `(750, 50)`），从下往上拖；`_progressive_drag` 以 `step=50`（逻辑像素）分步移动，`max_drag` 为起止点欧氏距离。
-- **渐进拖动**（`WindowActions.progressive_drag`）：按住鼠标逐步移动，每步调用 `on_step`；回调返回 `True` 则提前停止。注意引擎在“检测滚动条”之后才累加这一步距离，所以触发停止的那一步不计入 `actual_distance`。拖拽结束后实际距离换算回逻辑像素。
+- **渐进拖动**（`WindowActions.progressive_drag`）：按住鼠标逐步移动，每步先累加指针移动距离，再调用 `on_step`；回调返回 `True` 则提前停止。**触发停止的那一步也计入 `actual_distance`**。这个距离是指针移动指令，不等于画面实际位移；实际位移由翻页前后稳定帧配准测量。
 - **滚动条到底检测**（`_check_scrollbar_at_bottom`）：在 `SCROLLBAR_CHECK_POS` 周围取一个很小的 ROI（逻辑半宽 4、半高 2，由 `_scrollbar_check_roi` 构造），只要其中存在 BGR 三通道都 >100 的亮点，就认为“滚动条到底”。它不是解析滚动条滑块几何位置，而是亮点检测；`SCROLLBAR_CHECK_POS` 本身由 `DynamicResolutionProfile` 右下锚定（1080p 为 `(1453, 950)`）。
 - `_progressive_drag` 在两种时机判定到底：`on_step` 每步检测到亮点 → 提前停止；或拖动结束后再检测一次。任一种成立都令 `is_last_page=True`。
-- **触底额外滚动一整行**：检测到底后会额外执行 `row_height`（相邻行中心距）的向上拖动，等 0.5s，并把这段距离计入 `actual_distance`，以确保最后一行完全滚出。`_calculate_skip_rows` 会用 `ceil(actual_drag / row_height) - 1` 扣掉这多加的一行。
+- **触底额外滚动一整行**：检测到底后会额外执行 `row_height`（相邻行中心距）的向上拖动，等 0.5s，并把这段距离计入 `actual_distance`，以确保最后一行完全滚出。额外滚动是兜底，不参与实测位移口径；触底后游戏 clamp/回弹的部分不会成为净位移。
+- **末页净位移测量**：`is_last_page=True` 时，在翻页前抓一张稳定帧，在拖动/额外滚动结束且回弹稳定后再抓一张（`_capture_settled_scroll_frame`，连续两帧抽样平均差 ≤1.5 才认为稳定，最多等 5×0.2s），用 `scroll_measurement.measure_scroll_displacement` 在卡片区域做纵向条带模板匹配，测内容上移的净像素数。测量无效（低置信/整页翻出/缺帧等）时回退指令距离。`scroll_after` 记录 `measured_displacement` 与 `measurement`，`last_page_skip_rows` 记录采用口径与回退原因。
 - **翻页后**：若 `is_last_page=False` 且 `fix_grid_row_offset_after_page_flip=True`，执行行对齐；对齐后再次检测滚动条，如到底则把 `is_last_page` 设为真。若 `is_last_page=True`，不执行行对齐（直接按末页处理）。
 - `is_last_page` 的语义是“**翻页后/拖动后已到列表底部，接下来这页是最后一页**”，不是“当前页已经扫完”。循环会在下一轮按末页跳过行数扫描，然后结束。
 - **滚动条顶部检测**（`_check_scrollbar_at_top`）：冗余清理回页首时使用 `SCROLLBAR_TOP_CHECK_POS`（1080p 为 `(1453, 130)`，右/上边距恒定）做同样的亮点检测。本轮从未翻页时直接按第一页处理；翻过页则最多 3 次上拖 16 逻辑像素（模块常量 `_SCROLL_TOP_DRAG_PX`，不随分辨率缩放）尝试确认回到顶部；失败则放弃清理，不能按假定页码继续（指纹无法区分相同内容）。
@@ -452,11 +453,13 @@
 
 ### 6.6 末页跳过行数
 
-`_calculate_skip_rows(actual_drag, row_height, total_rows)` 用于**已到最后一页**的情况：
+`_calculate_skip_rows(actual_drag, row_height, total_rows, *, measured_displacement=None)` 用于**已到最后一页**的情况：
 
-- `scrolled_rows = max(0, ceil(actual_drag / row_height) - 1)`（减 1 抵消触底额外滚的那一整行）；
+- **优先实测净位移**：`scrolled_rows = ceil(measured_displacement / row_height)`；**不再减 1**，因为额外滚动/触底回弹后的净效果已经体现在实测位移里。`skip_rows = total_rows - scrolled_rows`，并把 `scrolled_rows` 夹到 `[0, total_rows]`。
+- **回退指令距离**：实测无效或旧 trace 时，`scrolled_rows = max(0, ceil(actual_drag / row_height) - 1)`，再夹到 `[0, total_rows]`。`actual_drag` 是含触发停止步与额外滚动的指令距离；`-1` 用于近似额外滚一行，避免整页边界时返回负的跳过行数。
 - `skip_rows = total_rows - scrolled_rows`，即滚动后前面仍有 `skip_rows` 行是上一页已看过的旧行；`start_row = min(skip_rows, total_rows - 1)`，因此至少会扫最后一行；
-- 从 `start_row` 开始扫描，之前的行不点击、不识别、不计总数、不进角标跳过统计。最后一页不做首行过冲检测，完全依赖滚动距离估算跳过行数。
+- 从 `start_row` 开始扫描，之前的行不点击、不识别、不计总数、不进角标跳过统计。最后一页不做首行过冲检测，依赖实测净位移（失败时回退滚动距离估算）跳过行数。
+- 实测公式在两条真实 trace 上：`125201` 实测约 256px → `ceil(256/155)=2` → 跳过 3 行（旧公式算成 4）；`135058` 实测约 308px → 跳过 3 行。
 
 这里的“跳过行数”与 `skip_locked_essence` / `skip_deprecated_essence`、`EssenceQuality.SKIP` 都无关。
 
@@ -563,6 +566,7 @@
 22. **单次识别 ≠ 扫描。** `recognize_once` 不读角标跳过开关、不认领、不动作、不统计、不落盘；它仍会读面板状态并在 `MAYBE` 时直接返回（但不会输出分类日志）。不要把单次识别的日志当作一次完整扫描的“最终评估”。
 23. **`check_scene` 不能可靠检测“运行中缩放窗口”。** 它比较的是 `ScalingImageSource` 缓存的逻辑尺寸与 `profile.RESOLUTION`；同一轮创建后再调整窗口不会更新缓存，截图/点击仍按旧尺寸和旧 scale 处理。不要因为日志里写着“运行过程中窗口被调整了大小”就以为它会实时拦截；保持窗口尺寸不变即可。
 24. **末尾空位不是“分类 SKIP”，也不是“跳过行数”。** `page_occupancy` 只判断每格有没有卡片；空位不点击、不识别、不计数。占用检测不可用（整页无卡、占用不连续、截图失败等）时会保守按全网格点击，`available=False` 不等于“整页都没卡”。非连续占用也会回退全点，避免漏卡。
+25. **不要把拖动指令距离当实际画面位移。** `progressive_drag` 返回的 `actual_distance` 是指针移动指令（含触发停止步与触底额外滚一行），触底后超出最大滚动量的部分会被游戏 clamp/弹回；末页跳行优先用翻页前后稳定帧配准得到的 `measured_displacement`，只有测量无效时才回退指令距离，且回退路径会把滚动行数夹到 `[0, total_rows]`。`scroll_start`/`scroll_after` 的帧必须分别取拖动前与回弹稳定后的画面。
 
 ## 9. 核对出的矛盾、不清晰处与“待确认”
 
@@ -625,6 +629,7 @@
 | 宝藏基质配置结构 | `schemas/profile.py`（`TreasureMatrixEntry`、`ProfileData.treasure_matrix`、`CUSTOM_ID_PREFIX`） |
 | 单页扫描 / 自动翻页 / 跳过行数 / 过冲 / 行对齐 / 网格校准 | `core/scanner/engine.py`（`ScannerEngine`、`DraggableScannerEngine`、`_execute_grid_scan`、`_scan_current_page`、`_scan_single_row`、`_progressive_drag`、`_calculate_skip_rows`、`_align_grid_rows_after_drag`、`_detect_grid_row_offset`、`_calibrate_page_grid`、`_inspect_page_occupancy`、`_correct_overscroll`） |
 | 卡片占用检测与末尾空位 | `core/scanner/page_occupancy.py`（`detect_page_occupancy`、`PageOccupancy`、`OccupancyCell`、`occupancy_debug_payload`）；调用方 `engine.py::_inspect_page_occupancy` / `_scan_current_page` |
+| 翻页净位移测量 | `core/scanner/scroll_measurement.py`（`measure_scroll_displacement`、`ScrollDisplacement`、`ScrollCluster`）；调用方 `engine.py::_measure_scroll_displacement`、`_capture_settled_scroll_frame` |
 | 滚动条检测与回页首 | `core/scanner/engine.py::_check_scrollbar_at_bottom`、`_check_scrollbar_at_top`、`_scrollbar_check_roi`、`_reset_to_first_page` |
 | 冗余清理 | `core/scanner/engine.py::_init_cleanup_state`、`_maybe_run_cleanup`、`_run_cleanup`、`_visit_cleanup_records`、`_advance_to_page`、`_record_cleanup_claim`、`_release_cleanup_holder`、`_get_essence_hash` |
 | 统计口径 | `core/scanner/engine.py::_log_scan_summary`、`_get_display_essence_counts`；`core/scanner/claimer.py::ClaimContext.get_group_scanned_counts` |

@@ -204,7 +204,8 @@ def progressive_drag_on_window(
                   返回 True 表示提前停止拖动
 
     Returns:
-        (total_distance, stopped_early) 总拖动距离和是否提前停止
+        (total_distance, stopped_early) 总指针移动距离（包含触发提前停止的那一步）
+        和是否提前停止
     """
     (left, top), (_right, _bottom) = _get_client_rect(window)
 
@@ -249,15 +250,14 @@ def progressive_drag_on_window(
             pyautogui.moveTo(current_x, current_y)
             time.sleep(0.05)
 
-            # 先检测滚动条，再累加距离
-            # 这样当检测到到底时，当前这一步的距离不会被计入
+            # 当前步已经实际移动过鼠标，先计入指针移动距离，再回调检测滚动条。
+            # 触发停止的那一步也计入：它确实产生了位移；指令距离不再用来判断
+            # 实际内容位移（后者由翻页前后帧配准测量）。
+            actual_distance += step_distance
             if on_step is not None:
                 if on_step(i, current_x, current_y):
                     stopped_early = True
                     break
-
-            # 检测通过后才累加距离
-            actual_distance += step_distance
 
         return int(actual_distance), stopped_early
 

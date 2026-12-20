@@ -2120,3 +2120,232 @@ def test_occupancy_recomputed_after_overscroll_correction(
     assert recheck["occupied_count"] == 2
     page2_remaining = scan_page.call_args_list[1]
     assert page2_remaining.kwargs["occupied_cells"] == frozenset({(0, 0), (0, 1)})
+
+
+def _scroll_measurement_stub(
+    *,
+    valid: bool,
+    displacement: int | None,
+    reason: str = "ok",
+):
+    from endfield_essence_recognizer.core.scanner.scroll_measurement import (
+        ScrollDisplacement,
+    )
+
+    return ScrollDisplacement(
+        valid=valid,
+        displacement=displacement,
+        reason=reason,
+        support=19 if valid else 1,
+        peak_score=0.999 if valid else 0.5,
+        total_score=18.9 if valid else 0.5,
+        candidate_count=19 if valid else 1,
+        expected_min=90,
+        expected_max=399,
+        clusters=[],
+    )
+
+
+def test_calculate_skip_rows_prefers_measured_displacement(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """有实测位移时按 ceil(实测/行高) 计算且不减 1；回退路径夹到 [0, total_rows]。"""
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    # 实测位移：256 / 155 -> 2 行；308 / 155 -> 2 行；775 / 155 -> 5 行。
+    assert engine._calculate_skip_rows(360, 155, 5, measured_displacement=256) == 3
+    assert engine._calculate_skip_rows(360, 155, 5, measured_displacement=308) == 3
+    assert engine._calculate_skip_rows(975, 155, 5, measured_displacement=775) == 0
+
+    # 回退路径：触发停止步已计入指令距离；375 指令 -> ceil(375/155)-1=2 -> skip 3。
+    assert engine._calculate_skip_rows(360, 155, 5) == 3
+    # 整页拖动到边界时滚动行数超过总行数，必须夹住，不能返回负跳过行数。
+    assert engine._calculate_skip_rows(975, 155, 5) == 0
+    assert engine._calculate_skip_rows(0, 155, 5) == 0
+
+
+def test_last_page_skip_rows_uses_measured_displacement(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """末页跳行应使用翻页前后帧实测位移，并在事件中记录测量细节。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(820, False), (360, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    measure_mock = MagicMock(
+        return_value=_scroll_measurement_stub(valid=True, displacement=256)
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    # 只有真正到达末页的那次翻页需要测量；预期区间由指令距离 360 / 行高 155 推导。
+    assert measure_mock.call_count == 1
+    assert measure_mock.call_args.kwargs == {}
+    call = measure_mock.call_args.args
+    assert call[1].shape == (1080, 1920, 3)
+    assert call[2] == [100]
+    assert call[3] == [200, 355, 510, 665, 820]
+    assert call[4] == 155
+    assert call[5] == 360
+    assert measure_mock.call_args.kwargs == {}
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert [data["measured_displacement"] for data in scroll_after] == [None, 256]
+    assert scroll_after[0]["measurement"] is None
+    assert scroll_after[1]["measurement"]["valid"] is True
+    assert scroll_after[1]["measurement"]["displacement"] == 256
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["page"] == 3
+    assert skip_event["measured_displacement"] == 256
+    assert skip_event["scrolled_rows"] == 2
+    assert skip_event["skip_rows"] == 3
+    assert skip_event["start_row"] == 3
+    assert skip_event["calculation"] == "measured"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["measurement"]["displacement"] == 256
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
+
+
+def test_last_page_skip_rows_falls_back_to_command_distance(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """实测位移无效时回退指令距离，并记录回退原因；旧 trace 逻辑仍可工作。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(820, False), (360, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    measure_mock = MagicMock(
+        return_value=_scroll_measurement_stub(
+            valid=False, displacement=None, reason="low_confidence"
+        )
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["measured_displacement"] is None
+    assert skip_event["scrolled_rows"] == 2
+    assert skip_event["skip_rows"] == 3
+    assert skip_event["start_row"] == 3
+    assert skip_event["calculation"] == "command_fallback"
+    assert skip_event["fallback"] is True
+    assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement"]["valid"] is False
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
+
+
+def test_capture_settled_scroll_frame_waits_for_stability(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """连续抓帧直到相邻两帧稳定，避免用回弹中的瞬时位置测量。"""
+    stable = np.full((100, 100, 3), 50, dtype=np.uint8)
+    moving_a = np.full((100, 100, 3), 110, dtype=np.uint8)
+    moving_b = np.full((100, 100, 3), 190, dtype=np.uint8)
+    frames = [moving_a, moving_b, stable, stable]
+
+    class _FrameSource:
+        def __init__(self):
+            self.index = 0
+
+        def get_client_size(self):
+            return 100, 100
+
+        def screenshot(self, relative_region=None):
+            frame = frames[min(self.index, len(frames) - 1)]
+            self.index += 1
+            return frame.copy()
+
+    class _RecordingWindowActions(MockWindowActions):
+        def __init__(self):
+            super().__init__()
+            self.wait_calls = 0
+
+        def wait(self, seconds: float) -> None:
+            self.wait_calls += 1
+
+    window_actions = _RecordingWindowActions()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=_FrameSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    settled = engine._capture_settled_scroll_frame()
+
+    assert settled is not None
+    assert settled.shape == stable.shape
+    assert np.array_equal(settled, stable)
+    # moving_a -> moving_b -> stable -> stable：稳定需要 3 次等待、4 次抓帧。
+    assert window_actions.wait_calls == 3

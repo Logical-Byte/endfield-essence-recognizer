@@ -55,6 +55,10 @@ from endfield_essence_recognizer.core.scanner.page_occupancy import (
     detect_page_occupancy,
     occupancy_debug_payload,
 )
+from endfield_essence_recognizer.core.scanner.scroll_measurement import (
+    ScrollDisplacement,
+    measure_scroll_displacement,
+)
 from endfield_essence_recognizer.core.window.adapter import InMemoryImageSource
 from endfield_essence_recognizer.game_data.models.v2 import StatType, WeaponId
 from endfield_essence_recognizer.schemas.user_setting import (
@@ -86,6 +90,13 @@ _ACTUAL_MARKER_SEARCH_MARGIN = 100
 #: 实测角标反推的卡片中心与配置网格中心允许的最大偏差（占行高/列距的比例）。
 #: 超过半行/半列就无法判断属于哪一格，这类角标只叠加显示、不参与偏移统计。
 _ACTUAL_MARKER_MATCH_RATIO = 0.45
+
+#: 末页翻页后等待回弹/惯性稳定的轮询间隔（秒）与最大轮询次数。
+_SCROLL_SETTLE_POLL_SECONDS = 0.2
+_SCROLL_SETTLE_MAX_ATTEMPTS = 5
+
+#: 相邻两张帧的抽样平均像素差不超过该值即视为画面已稳定。
+_SCROLL_STABLE_DIFF_THRESHOLD = 1.5
 
 
 @dataclass
@@ -736,6 +747,8 @@ class ScannerEngine:
         self._cleanup_max_page = 1
         # 每页暗带校准得到的有效网格 Y 偏移；清理回访按页复用以保持点击坐标一致
         self._page_grid_offsets: dict[int, int] = {}
+        # 上一次翻页（末页）的实测净位移；供下一次循环的末页跳行使用
+        self._last_scroll_measurement: ScrollDisplacement | None = None
 
         from endfield_essence_recognizer.utils.log import str_properties_and_attrs
 
@@ -1570,6 +1583,74 @@ class ScannerEngine:
         self._debug_emit("page_occupancy", payload, frame)
         return occupancy
 
+    def _capture_scroll_frame(self) -> np.ndarray | None:
+        """抓取一张用于翻页位移测量/调试的整帧；失败时返回 None。"""
+        try:
+            return self._image_source.screenshot()
+        except Exception:
+            logger.opt(exception=True).debug("翻页位移测量截图失败")
+            return None
+
+    def _scroll_frames_are_stable(
+        self, previous: np.ndarray, current: np.ndarray
+    ) -> bool:
+        """判断两张帧是否已稳定（抽样平均绝对差低于阈值）。"""
+        if previous.shape != current.shape:
+            return False
+        previous_sample = previous[::4, ::4, :3].astype(np.int16)
+        current_sample = current[::4, ::4, :3].astype(np.int16)
+        return (
+            float(np.abs(previous_sample - current_sample).mean())
+            <= _SCROLL_STABLE_DIFF_THRESHOLD
+        )
+
+    def _capture_settled_scroll_frame(self) -> np.ndarray | None:
+        """等待回弹/惯性稳定后抓取翻页后帧。
+
+        触底额外滚动后页面可能回弹；直接用松开鼠标瞬间的帧测量会读到瞬时
+        过冲。这里按固定间隔连续抓帧，直到相邻两帧差异足够小，最多等待
+        ``_SCROLL_SETTLE_MAX_ATTEMPTS × _SCROLL_SETTLE_POLL_SECONDS`` 秒。
+        """
+        previous = self._capture_scroll_frame()
+        if previous is None:
+            return None
+        for _attempt in range(_SCROLL_SETTLE_MAX_ATTEMPTS):
+            self._window_actions.wait(_SCROLL_SETTLE_POLL_SECONDS)
+            current = self._capture_scroll_frame()
+            if current is None:
+                return previous
+            if self._scroll_frames_are_stable(previous, current):
+                return current
+            previous = current
+        logger.debug("翻页后画面在等待上限内未完全稳定，使用最后一帧测量")
+        return previous
+
+    def _measure_scroll_displacement(
+        self,
+        before_frame: np.ndarray,
+        after_frame: np.ndarray,
+        icon_x_list: list[int],
+        icon_y_list: list[int],
+        row_height: int,
+        final_distance: int,
+    ) -> ScrollDisplacement:
+        """按本次指令距离给出预期区间，测量翻页前后帧的净位移。
+
+        实际位移不会超过总拖动指令（含额外滚动），也不会小于其约四分之一
+        （若指令很小，下限为 0）；区间用于过滤整页翻出时的固定 UI/巧合纹理伪匹配。
+        """
+        expected_min = max(0, round(final_distance * 0.25))
+        expected_max = final_distance + max(16, round(row_height * 0.25))
+        return measure_scroll_displacement(
+            before_frame,
+            after_frame,
+            icon_x_list,
+            icon_y_list,
+            row_height,
+            min_displacement=expected_min,
+            max_displacement=expected_max,
+        )
+
     def _detect_grid_row_offset(
         self,
         icon_x_list: list[int],
@@ -1833,6 +1914,7 @@ class ScannerEngine:
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
         self._page_grid_offsets = {}
+        self._last_scroll_measurement = None
 
         # 初始化冗余清理（实验性）状态
         self._init_cleanup_state(user_setting)
@@ -2140,6 +2222,7 @@ class DraggableScannerEngine(ScannerEngine):
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
         self._page_grid_offsets = {}
+        self._last_scroll_measurement = None
         # 重置已扫描基质指纹集合（用于翻页去重检测）
         self._scanned_essence_hashes: set[str] = set()
 
@@ -2255,17 +2338,53 @@ class DraggableScannerEngine(ScannerEngine):
             )
 
             if scroll_last_page and page_count > 1:
-                # 最后一页：根据渐进滚动距离计算需要跳过的行数
+                # 最后一页：优先用翻页前后帧测得的净位移；测量不可用时回退指令距离
                 row_height = (
                     icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
                 )
+                last_measurement = self._last_scroll_measurement
+                measured_displacement = (
+                    last_measurement.displacement
+                    if last_measurement is not None
+                    and last_measurement.valid
+                    and last_measurement.displacement is not None
+                    else None
+                )
                 skip_rows = self._calculate_skip_rows(
-                    progressive_drag_distance, row_height, total_rows
+                    progressive_drag_distance,
+                    row_height,
+                    total_rows,
+                    measured_displacement=measured_displacement,
                 )
-                start_row = min(skip_rows, total_rows - 1)
-                logger.info(
-                    f"最后一页：滚动距离 {progressive_drag_distance}px（完整页 {max_drag_distance:.0f}px），跳过前 {start_row} 行已扫描基质"
-                )
+                scrolled_rows = max(0, total_rows - skip_rows)
+                start_row = max(0, min(skip_rows, total_rows - 1))
+                if measured_displacement is not None:
+                    logger.info(
+                        "最后一页：实测净位移 {}px（滚动 {} 行），跳过前 {} 行已扫描基质"
+                        "（指令距离 {}px，完整页 {:.0f}px）",
+                        measured_displacement,
+                        scrolled_rows,
+                        start_row,
+                        progressive_drag_distance,
+                        max_drag_distance,
+                    )
+                    calculation = "measured"
+                    fallback_reason: str | None = None
+                else:
+                    fallback_reason = (
+                        last_measurement.reason
+                        if last_measurement is not None
+                        else "measurement_not_available"
+                    )
+                    logger.info(
+                        "最后一页：实测位移不可用（{}），按指令距离 {}px 估算，"
+                        "跳过前 {} 行已扫描基质（完整页 {:.0f}px）",
+                        fallback_reason,
+                        progressive_drag_distance,
+                        start_row,
+                        max_drag_distance,
+                    )
+                    calculation = "command_fallback"
                 self._debug_emit(
                     "last_page_skip_rows",
                     {
@@ -2276,6 +2395,16 @@ class DraggableScannerEngine(ScannerEngine):
                         "skip_rows": skip_rows,
                         "start_row": start_row,
                         "grid_row_offset": grid_row_offset,
+                        "measured_displacement": measured_displacement,
+                        "scrolled_rows": scrolled_rows,
+                        "calculation": calculation,
+                        "fallback": calculation != "measured",
+                        "fallback_reason": fallback_reason,
+                        "measurement": (
+                            last_measurement.to_debug_dict()
+                            if last_measurement is not None
+                            else None
+                        ),
                     },
                 )
                 self._scan_current_page(
@@ -2433,6 +2562,12 @@ class DraggableScannerEngine(ScannerEngine):
             # 执行渐进式拖动翻页
             logger.info("开始渐进式拖动翻页...")
             row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
+            # 翻页前稳定帧：既用于调试，也用于末页时测量实际净位移。
+            before_scroll_frame = (
+                self._capture_scroll_frame()
+                if (row_height > 0 or getattr(self, "_debug_sink", None) is not None)
+                else None
+            )
             if getattr(self, "_debug_sink", None) is not None:
                 self._debug_emit(
                     "scroll_start",
@@ -2451,7 +2586,7 @@ class DraggableScannerEngine(ScannerEngine):
                         "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
                         "grid_row_offset": grid_row_offset,
                     },
-                    self._debug_capture_frame(),
+                    before_scroll_frame,
                 )
             progressive_drag_distance, is_last_page = self._progressive_drag(
                 drag_start,
@@ -2463,6 +2598,58 @@ class DraggableScannerEngine(ScannerEngine):
                 row_height=row_height,
                 page=page_count,
             )
+            self._last_scroll_measurement = None
+            if is_last_page:
+                # 触底后页面可能回弹；等画面稳定后再抓帧测量与展示。
+                after_scroll_frame = (
+                    self._capture_settled_scroll_frame()
+                    if (
+                        row_height > 0 or getattr(self, "_debug_sink", None) is not None
+                    )
+                    else None
+                )
+                if (
+                    row_height > 0
+                    and before_scroll_frame is not None
+                    and after_scroll_frame is not None
+                ):
+                    self._last_scroll_measurement = self._measure_scroll_displacement(
+                        before_scroll_frame,
+                        after_scroll_frame,
+                        icon_x_list,
+                        icon_y_list,
+                        row_height,
+                        progressive_drag_distance,
+                    )
+                    if self._last_scroll_measurement.valid:
+                        logger.info(
+                            "翻页净位移实测 {}px（{} 条带支持，最高分 {:.3f}）；指令距离 {}px",
+                            self._last_scroll_measurement.displacement,
+                            self._last_scroll_measurement.support,
+                            self._last_scroll_measurement.peak_score,
+                            progressive_drag_distance,
+                        )
+                    else:
+                        logger.info(
+                            "翻页净位移测量不可用（{}），末页跳行将回退指令距离",
+                            self._last_scroll_measurement.reason,
+                        )
+                elif row_height > 0:
+                    logger.info("翻页净位移缺少前/后帧，末页跳行将回退指令距离")
+            else:
+                after_scroll_frame = self._debug_capture_frame()
+
+            measured_displacement: int | None = None
+            if (
+                self._last_scroll_measurement is not None
+                and self._last_scroll_measurement.valid
+            ):
+                measured_displacement = self._last_scroll_measurement.displacement
+            measurement_payload = (
+                self._last_scroll_measurement.to_debug_dict()
+                if self._last_scroll_measurement is not None
+                else None
+            )
             self._debug_emit(
                 "scroll_after",
                 {
@@ -2472,8 +2659,10 @@ class DraggableScannerEngine(ScannerEngine):
                     "is_last_page": is_last_page,
                     "stop_requested": stop_event.is_set(),
                     "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
+                    "measured_displacement": measured_displacement,
+                    "measurement": measurement_payload,
                 },
-                self._debug_capture_frame(),
+                after_scroll_frame,
             )
 
             if is_last_page:
@@ -3029,31 +3218,61 @@ class DraggableScannerEngine(ScannerEngine):
         actual_drag: int,
         row_height: int,
         total_rows: int,
+        *,
+        measured_displacement: int | None = None,
     ) -> int:
         """
-        根据渐进滚动距离与行高计算需要跳过的行数。
+        计算末页需要跳过的行数：优先使用实测画面净位移，失败时回退指令距离。
+
+        实测位移已经包含触底额外滚动被 clamp/弹回后的净效果，因此
+        ``scrolled_rows = ceil(measured_displacement / row_height)``，不再减 1；
+        回退路径仍用旧的 ``ceil(actual_drag / row_height) - 1`` 近似额外滚动，
+        并把滚动行数夹到 ``[0, total_rows]``，避免返回负的跳过行数。
 
         Args:
-            actual_drag: 实际滚动距离
+            actual_drag: 本次翻页的指令距离（已含触发停止步与额外滚动）
             row_height: 行高
             total_rows: 当前页总行数
+            measured_displacement: 翻页前后帧配准得到的实际净位移；为 None 时
+                走指令距离回退。
 
         Returns:
-            需要跳过的行数
+            需要跳过的行数（``0..total_rows``）
         """
-        if row_height <= 0 or actual_drag <= 0:
+        if row_height <= 0:
             return 0
 
-        # 计算滚动行数，使用 ceil 向上取整确保滚动到位
-        # 例如：2.1、2.5、2.9 都会取整为 3，多滚动一行确保内容完全滚出
-        # 松开鼠标后页面会自动回弹到正确位置
-        # 减 1 抵消 _progressive_drag 中额外滚动一整行造成的多算
+        if measured_displacement is not None:
+            scrolled_rows = math.ceil(measured_displacement / row_height)
+            scrolled_rows = max(0, min(total_rows, scrolled_rows))
+            skip_rows = total_rows - scrolled_rows
+            logger.info(
+                "计算跳过行数（实测位移）: 实测={}px，行高={}px，"
+                "滚动行数={}→{}，跳过={}行",
+                measured_displacement,
+                row_height,
+                measured_displacement / row_height,
+                scrolled_rows,
+                skip_rows,
+            )
+            return skip_rows
+
+        if actual_drag <= 0:
+            return 0
+        # 回退路径：指令距离包含额外滚动的一行，仍按旧口径减 1 行；
+        # 触发停止步已计入指令距离（见 progressive_drag_on_window）。
         scrolled_rows = max(0, math.ceil(actual_drag / row_height) - 1)
+        scrolled_rows = min(total_rows, scrolled_rows)
         skip_rows = total_rows - scrolled_rows
 
         logger.info(
-            f"计算跳过行数: 实际滚动={actual_drag}px，行高={row_height}px，"
-            f"滚动行数={actual_drag / row_height:.3f}→{scrolled_rows}，跳过={skip_rows}行"
+            "计算跳过行数（指令距离回退）: 指令距离={}px，行高={}px，"
+            "滚动行数={:.3f}→{}，跳过={}行",
+            actual_drag,
+            row_height,
+            actual_drag / row_height,
+            scrolled_rows,
+            skip_rows,
         )
 
         return skip_rows
