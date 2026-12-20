@@ -1320,9 +1320,7 @@ def test_skip_marked_draggable_detects_once_per_page_and_after_overscroll(
     assert detector.find_marked_cells.call_count == 4
 
 
-def test_recognize_essence_emits_debug_payload(
-    mock_scanner_context, mock_profile
-):
+def test_recognize_essence_emits_debug_payload(mock_scanner_context, mock_profile):
     """启用调试回调时会带出属性/稀有度/按钮分数与区域，且不增加截图次数。"""
     from endfield_essence_recognizer.core.scanner.engine import recognize_essence
 
@@ -1464,9 +1462,7 @@ def test_draggable_engine_emits_debug_events(
     assert kinds.count("first_row_check") == 1
     assert kinds.count("last_page_skip_rows") == 1
 
-    page_starts = [
-        data for kind, data, _frame in sink.events if kind == "page_start"
-    ]
+    page_starts = [data for kind, data, _frame in sink.events if kind == "page_start"]
     assert [data["page"] for data in page_starts] == [1, 2, 3]
     assert [data["is_last_page"] for data in page_starts] == [False, False, True]
     for kind, _data, frame in sink.events:

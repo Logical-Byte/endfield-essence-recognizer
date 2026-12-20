@@ -195,12 +195,7 @@ class SkipMarkerDetector:
         """
         x0, y0, x1, y1 = marker_search_window(center)
         # 负索引会从图像末尾反向切片，取到无关像素；必须显式拒绝越界窗口
-        if (
-            x0 < 0
-            or y0 < 0
-            or x1 > frame.shape[1]
-            or y1 > frame.shape[0]
-        ):
+        if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
             return None, _UNDETERMINED_SCORE
         patch = frame[y0:y1, x0:x1]
 

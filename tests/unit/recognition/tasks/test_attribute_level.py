@@ -124,9 +124,7 @@ def test_debug_out_records_nominal_sampled_and_brightness():
     )
     debug_out: list[dict[str, object]] = []
 
-    levels = recognizer.recognize_levels(
-        image, RESOLUTION_PROFILE, debug_out=debug_out
-    )
+    levels = recognizer.recognize_levels(image, RESOLUTION_PROFILE, debug_out=debug_out)
 
     assert levels == [3, 2, 1]
     assert [row["slot"] for row in debug_out] == [0, 1, 2]

@@ -303,9 +303,7 @@ class AttributeLevelRecognizer:
                     "search_dx": search_dx,
                     "search_dy": search_dy,
                     "sample_radius": self.profile.brightness_profile.sample_radius,
-                    "absolute_threshold": (
-                        self.profile.brightness_profile.threshold
-                    ),
+                    "absolute_threshold": (self.profile.brightness_profile.threshold),
                     "relative_threshold": self.profile.relative_threshold,
                     "points": points,
                 }

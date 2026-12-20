@@ -75,7 +75,10 @@ def to_jsonable(value: Any) -> Any:
         return {str(to_jsonable(key)): to_jsonable(item) for key, item in value.items()}
     if isinstance(value, (set, frozenset)):
         converted = [to_jsonable(item) for item in value]
-        return sorted(converted, key=lambda item: json.dumps(item, ensure_ascii=False, default=str))
+        return sorted(
+            converted,
+            key=lambda item: json.dumps(item, ensure_ascii=False, default=str),
+        )
     if isinstance(value, (list, tuple)):
         return [to_jsonable(item) for item in value]
     model_dump = getattr(value, "model_dump", None)
@@ -166,9 +169,7 @@ class TraceRecorder:
             except Exception as exc:
                 print(f"[trace_recorder] 写入事件失败 {kind}: {exc}", file=sys.stderr)
 
-    def _emit_locked(
-        self, kind: str, data: dict[str, Any], frame: Any | None
-    ) -> None:
+    def _emit_locked(self, kind: str, data: dict[str, Any], frame: Any | None) -> None:
         self._seq += 1
         seq = self._seq
         payload = dict(data)
@@ -205,7 +206,9 @@ class TraceRecorder:
             "kind": kind,
             "page": page,
             "cell": (
-                {"row": row, "col": col} if row is not None and col is not None else None
+                {"row": row, "col": col}
+                if row is not None and col is not None
+                else None
             ),
             "frame": frame_rel,
             "data": to_jsonable(payload),
@@ -233,9 +236,7 @@ class TraceRecorder:
                 parts.append(f"r{row}c{col}")
             filename = "_".join(parts) + ".png"
             path = self.frames_dir / filename
-            ok = cv2.imwrite(
-                str(path), image, [cv2.IMWRITE_PNG_COMPRESSION, 1]
-            )
+            ok = cv2.imwrite(str(path), image, [cv2.IMWRITE_PNG_COMPRESSION, 1])
             if not ok:
                 print(f"[trace_recorder] 保存帧失败：{path}", file=sys.stderr)
                 return None

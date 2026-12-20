@@ -40,7 +40,10 @@ class TraceRequestHandler(BaseHTTPRequestHandler):
             self._send_file(VIEWER_DIR / path.lstrip("/"))
             return
         if path == "/api/meta":
-            self._send_file(self.trace_dir / "meta.json", content_type="application/json; charset=utf-8")
+            self._send_file(
+                self.trace_dir / "meta.json",
+                content_type="application/json; charset=utf-8",
+            )
             return
         if path == "/api/events":
             self._send_file(

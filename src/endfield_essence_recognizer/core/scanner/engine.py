@@ -304,9 +304,7 @@ def detect_skipped_cells(
                         "lock_score": round(float(lock_score), 4),
                         "deprecated_score": round(float(deprecated_score), 4),
                         "skipped": skip_label is not None,
-                        "label": (
-                            skip_label.value if skip_label is not None else None
-                        ),
+                        "label": (skip_label.value if skip_label is not None else None),
                     }
                 )
         try:
@@ -1726,9 +1724,7 @@ class DraggableScannerEngine(ScannerEngine):
                 page=page_count,
                 reason="page_start",
             )
-            self._debug_page_start(
-                page_count, skipped_cells, is_last_page=is_last_page
-            )
+            self._debug_page_start(page_count, skipped_cells, is_last_page=is_last_page)
 
             if is_last_page and page_count > 1:
                 # 最后一页：根据渐进滚动距离计算需要跳过的行数
@@ -1891,11 +1887,11 @@ class DraggableScannerEngine(ScannerEngine):
                 drag_end,
                 scrollbar_pos,
                 stop_event,
-                    step=50,  # 每次拖动50像素
-                    max_drag=max_drag_distance,
-                    row_height=row_height,
-                    page=page_count,
-                )
+                step=50,  # 每次拖动50像素
+                max_drag=max_drag_distance,
+                row_height=row_height,
+                page=page_count,
+            )
             self._debug_emit(
                 "scroll_after",
                 {
