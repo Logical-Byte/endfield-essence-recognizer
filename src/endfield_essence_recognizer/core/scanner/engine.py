@@ -21,6 +21,9 @@ from endfield_essence_recognizer.core.recognition import (
 )
 from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
     _HIGH_THRESHOLD,
+    _MARKER_TOP_LEFT_DX,
+    _MARKER_TOP_LEFT_DY,
+    SkipMarkerDetector,
     marker_search_window,
 )
 from endfield_essence_recognizer.core.recognition.tasks.ui import UISceneLabel
@@ -71,6 +74,14 @@ _SCROLLBAR_SEARCH_HALF_WIDTH = 4
 #: 故保持 1080p 标定时的紧致范围。
 _SCROLLBAR_SEARCH_HALF_HEIGHT = 2
 
+#: 调试可视化里整帧实测角标的搜索范围：在配置网格左右各外扩的像素数，
+#: 用于覆盖首/末列以及部分露出的上一行角标。
+_ACTUAL_MARKER_SEARCH_MARGIN = 100
+
+#: 实测角标反推的卡片中心与配置网格中心允许的最大偏差（占行高/列距的比例）。
+#: 超过半行/半列就无法判断属于哪一格，这类角标只叠加显示、不参与偏移统计。
+_ACTUAL_MARKER_MATCH_RATIO = 0.45
+
 
 @dataclass
 class _CleanupRecord:
@@ -119,6 +130,85 @@ def check_scene(
     return True
 
 
+def _collect_actual_marker_debug(
+    frame: np.ndarray,
+    detector: SkipMarkerDetector,
+    profile: ResolutionProfile,
+) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+    """整帧定位实测角标，映射回配置网格并汇总偏移（仅调试可视化）。
+
+    角标左上角相对卡片中心的实测偏移是固定值；据此反推角标所属的卡片中心，
+    再找最近的配置网格行列。只有行、列都在容差内的角标才参与偏移统计；
+    顶部残留行等网格外角标仍会返回，供查看器叠加显示。
+    """
+    icon_xs = [int(value) for value in profile.essence_icon_x_list]
+    icon_ys = [int(value) for value in profile.essence_icon_y_list]
+    if not icon_xs or not icon_ys:
+        return [], None
+
+    frame_height, frame_width = frame.shape[:2]
+    search_left = max(0, min(icon_xs) - _ACTUAL_MARKER_SEARCH_MARGIN)
+    search_right = min(frame_width, max(icon_xs) + _ACTUAL_MARKER_SEARCH_MARGIN)
+    located = detector.locate_markers(
+        frame, region=(search_left, 0, search_right, frame_height)
+    )
+
+    row_height = icon_ys[1] - icon_ys[0] if len(icon_ys) > 1 else 155
+    col_step = icon_xs[1] - icon_xs[0] if len(icon_xs) > 1 else row_height
+    row_tolerance = max(1, round(row_height * _ACTUAL_MARKER_MATCH_RATIO))
+    col_tolerance = max(1, round(col_step * _ACTUAL_MARKER_MATCH_RATIO))
+
+    actual_markers: list[dict[str, object]] = []
+    offsets: list[tuple[int, int]] = []
+    for location in located:
+        # 角标模板左上角 = 卡片中心 + 实测固定偏移；反推卡片中心。
+        center_x = location.x - _MARKER_TOP_LEFT_DX
+        center_y = location.y - _MARKER_TOP_LEFT_DY
+        nearest_col = min(
+            range(len(icon_xs)), key=lambda index: abs(icon_xs[index] - center_x)
+        )
+        nearest_row = min(
+            range(len(icon_ys)), key=lambda index: abs(icon_ys[index] - center_y)
+        )
+        offset_x = center_x - icon_xs[nearest_col]
+        offset_y = center_y - icon_ys[nearest_row]
+        in_grid = abs(offset_x) <= col_tolerance and abs(offset_y) <= row_tolerance
+        if in_grid:
+            offsets.append((offset_x, offset_y))
+        actual_markers.append(
+            {
+                "label": location.label.value,
+                "score": round(float(location.score), 4),
+                "bbox": {
+                    "x0": location.x,
+                    "y0": location.y,
+                    "x1": location.x + location.width,
+                    "y1": location.y + location.height,
+                },
+                "inferred_center": {"x": center_x, "y": center_y},
+                "row": nearest_row if in_grid else None,
+                "col": nearest_col if in_grid else None,
+                "offset": {"x": offset_x, "y": offset_y} if in_grid else None,
+            }
+        )
+
+    marker_grid_offset: dict[str, object] | None = None
+    if offsets:
+        x_values = sorted(offset[0] for offset in offsets)
+        y_values = sorted(offset[1] for offset in offsets)
+        # 与 row_alignment 一样取上中位数，避免偶数样本时引入 .5 取整歧义。
+        marker_grid_offset = {
+            "x": x_values[len(x_values) // 2],
+            "y": y_values[len(y_values) // 2],
+            "samples": len(offsets),
+            "x_min": x_values[0],
+            "x_max": x_values[-1],
+            "y_min": y_values[0],
+            "y_max": y_values[-1],
+        }
+    return actual_markers, marker_grid_offset
+
+
 def detect_skipped_cells(
     image_source: ImageSource,
     ctx: ScannerContext,
@@ -147,7 +237,8 @@ def detect_skipped_cells(
         profile: 当前分辨率布局。
         user_setting: 用户设置（skip_locked_essence / skip_deprecated_essence）。
         debug_emit: 仅开发调试使用；传入时会额外发出 ``skip_marker_scan`` 事件，
-            包含每格的搜索窗、两种模板分数与是否跳过。
+            包含每格的搜索窗、两种模板分数与是否跳过，以及整帧实测角标和
+            它们相对配置网格的偏移。
         page: 调试事件使用的页号。
         reason: 本次检测的触发原因（``page_start`` / ``overscroll_correction``）。
     """
@@ -218,6 +309,13 @@ def detect_skipped_cells(
                         ),
                     }
                 )
+        try:
+            actual_markers, marker_grid_offset = _collect_actual_marker_debug(
+                frame, detector, profile
+            )
+        except Exception as exc:
+            logger.warning("角标实测定位失败（仅调试信息，不影响扫描）: {}", exc)
+            actual_markers, marker_grid_offset = [], None
         debug_emit(
             "skip_marker_scan",
             {
@@ -235,6 +333,9 @@ def detect_skipped_cells(
                     if label in usable_labels
                 ],
                 "marked_count": len(marked_cells),
+                "actual_marker_count": len(actual_markers),
+                "marker_grid_offset": marker_grid_offset,
+                "actual_markers": actual_markers,
                 "cells": marker_cells,
             },
             frame,
