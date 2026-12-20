@@ -15,6 +15,7 @@ from endfield_essence_recognizer.services.screenshot_service import ScreenshotSe
 from endfield_essence_recognizer.services.static_data_service import StaticDataService
 from endfield_essence_recognizer.services.system_service import SystemService
 
+from .settings import default_user_setting_manager
 from .window import get_game_window_manager
 
 
@@ -23,7 +24,10 @@ def get_audio_service() -> AudioService:
     """
     Get the AudioService singleton.
     """
-    return AudioService(build_audio_service_profile())
+    return AudioService(
+        build_audio_service_profile(),
+        get_setting=lambda: default_user_setting_manager().get_user_setting(),
+    )
 
 
 @lru_cache

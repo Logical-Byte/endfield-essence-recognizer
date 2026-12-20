@@ -65,13 +65,15 @@ cargo test --manifest-path updater/Cargo.toml
 
 ### 5. 修改配置 Schema
 
-如果需要修改 `UserSetting` 配置结构（位于 `src/endfield_essence_recognizer/schemas/user_setting.py`），**必须**遵循以下步骤：
+如果需要修改 `UserSetting` 配置结构（位于 `src/endfield_essence_recognizer/schemas/user_setting.py`），**先查已有提交，再决定是否递增版本号**：
 
-1. **更新版本号**：递增 `UserSetting._VERSION`
-2. **添加迁移函数**：创建 `_migrate_vN_to_vN+1` 静态方法
-3. **注册迁移函数**：在 `_MIGRATIONS` 字典中添加映射
-4. **添加迁移测试**：在 `tests/test_user_setting_manager.py` 中添加测试验证迁移逻辑正确
-5. **更新 Schema 测试**：更新 `test_user_setting_schema_stability()` 中的 `expected_fields` 集合
+1. **检查本轮 release 是否已升级过 Schema**：以上一个 release tag 为界，查看本轮开发提交里 `UserSetting._VERSION` 是否已经递增、是否已新增迁移函数。
+2. **若本轮尚未升级**：递增 `UserSetting._VERSION`，创建 `_migrate_vN_to_vN+1` 静态方法，在 `_MIGRATIONS` 字典中注册，并在 `tests/test_user_setting_manager.py` 中添加迁移测试。
+3. **若本轮已经升级过**（已有新的迁移大类）：不要再递增版本号，把本次新字段的 `setdefault` 默认值补进本轮已有的迁移函数。
+4. **更新 Schema 测试**：更新 `test_user_setting_schema_stability()` 中的 `expected_fields` 集合。
+5. **同步前端版本**：如果递增了版本号，同步更新 `frontend/src/pages/settings.vue` 中的 `version`。
+
+**关键点**：同一未发布周期不要反复递增版本号，也不能因为“未发布”就跳过版本检查；必须确保每个已发布版本的旧配置都能通过迁移或默认值补齐。
 
 **示例（v4 → v5）：**
 ```python

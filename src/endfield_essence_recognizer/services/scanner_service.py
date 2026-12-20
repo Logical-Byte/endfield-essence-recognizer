@@ -109,25 +109,47 @@ class ScannerService:
             self._stop_event.clear()
             scanner = scanner_factory()
             self._current_engine = scanner
+            from endfield_essence_recognizer.core.scanner.engine import (
+                ScannerEngine,
+            )
+
+            is_essence_scan = isinstance(scanner, ScannerEngine)
 
             def wrapped_execute():
                 """包装执行逻辑，在完成后触发同步"""
                 # 在执行前保存引擎引用，避免竞态条件
                 engine_ref = scanner
+                completed_normally = False
                 try:
                     scanner.execute(self._stop_event)
+                    completed_normally = True
                 finally:
                     # 扫描完成后保存数据并同步（无论是正常完成还是被中断）
                     # 使用保存的引擎引用，而不是 self._current_engine
-                    self._on_scan_complete(engine_ref)
-                    # 线程退出后复位停止状态。手动停止后紧接着的冗余清理会
-                    # 清除停止事件继续运行，停止标记必须在线程真正结束时复位，
-                    # 否则 is_running 会永远为 True、后续扫描被拒。
+                    try:
+                        self._on_scan_complete(engine_ref)
+                    except Exception:
+                        logger.opt(exception=True).error("扫描完成回调失败")
+                    # 在锁内原子地判定是否播放完成音并清理线程状态，避免
+                    # stop_scan 在判定后、真正播放前抢先播放停止音。
                     with self._lock:
+                        should_play_complete = (
+                            completed_normally
+                            and not self._stop_event.is_set()
+                            and is_essence_scan
+                        )
                         if self._thread is threading.current_thread():
                             self._thread = None
                             self._current_engine = None
                         self._stopping = False
+                        # 只有基质扫描自然跑完才播放完成音；手动停止由 stop_scan
+                        # 播放停止音，异常退出也不播放，避免两个提示音连续打架。
+                        # 在同一把锁内启动完成音，避免新任务的开始音被旧完成音覆盖。
+                        if should_play_complete and self._audio_service:
+                            try:
+                                self._audio_service.play_complete()
+                            except Exception:
+                                logger.opt(exception=True).error("播放完成提示音失败")
 
             self._thread = threading.Thread(
                 target=wrapped_execute,
@@ -135,10 +157,18 @@ class ScannerService:
                 name="ScannerThread",
             )
             logger.debug("Starting scanner thread.")
-            self._thread.start()
-
             if self._audio_service:
-                self._audio_service.play_enable()
+                try:
+                    self._audio_service.play_start()
+                except Exception:
+                    logger.opt(exception=True).error("播放开始提示音失败")
+            try:
+                self._thread.start()
+            except Exception:
+                with self._lock:
+                    self._thread = None
+                    self._current_engine = None
+                raise
 
     def _on_scan_complete(self, engine: AutomationEngine) -> None:
         """扫描完成后的回调，保存数据并触发同步
@@ -216,6 +246,12 @@ class ScannerService:
             self._stop_event.set()
             thread_to_join = self._thread
 
+        if self._audio_service:
+            try:
+                self._audio_service.play_stop()
+            except Exception:
+                logger.opt(exception=True).error("播放停止提示音失败")
+
         # 在锁外等待线程结束，避免死锁
         if thread_to_join is not None:
             thread_to_join.join(timeout=5.0)
@@ -229,9 +265,6 @@ class ScannerService:
                 self._thread = None
                 self._current_engine = None
             self._stopping = False
-
-        if self._audio_service:
-            self._audio_service.play_disable()
 
     def is_running(self) -> bool:
         """

@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
@@ -39,7 +41,7 @@ async def recognize_once(
     engine: OneTimeRecognitionEngine = Depends(get_one_time_recognition_engine_dep),
     scanner_service: ScannerService = Depends(get_scanner_service),
 ) -> None:
-    scanner_service.start_scan(scanner_factory=lambda: engine)
+    await asyncio.to_thread(scanner_service.start_scan, lambda: engine)
 
 
 @router.post(
@@ -53,7 +55,7 @@ async def start_scanning(
     scanner: ScannerEngine = Depends(get_scanner_engine_dep),
     scanner_service: ScannerService = Depends(get_scanner_service),
 ) -> None:
-    scanner_service.toggle_scan(scanner_factory=lambda: scanner)
+    await asyncio.to_thread(scanner_service.toggle_scan, lambda: scanner)
 
 
 @router.post(
@@ -78,7 +80,7 @@ async def toggle_scanning(
             case _:
                 raise ValueError(f"Unsupported task type: {request.task_type}")
 
-    scanner_service.toggle_scan(scanner_factory=get_engine)
+    await asyncio.to_thread(scanner_service.toggle_scan, get_engine)
 
 
 @router.get("/weapon_essence_counts")
