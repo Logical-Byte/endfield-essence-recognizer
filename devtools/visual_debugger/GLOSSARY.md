@@ -76,7 +76,7 @@
 | `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason`、`grid_row_offset`、`end_of_list`、`occupied_count` | 有 |
 | `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
 | `overscroll_correction` | 因首行全部重复而执行过冲微调 | `page`、`reason`、`row_height`、`adjust_distance` | 有（修正后补帧） |
-| `last_page_skip_rows` | 末页根据实测净位移（失败时回退指令距离）计算要跳过前面几行 | `page`、`actual_drag`（指令距离）、`measured_displacement`、`row_height`、`total_rows`、`scrolled_rows`、`skip_rows`、`start_row`、`calculation`（`measured`/`command_fallback`）、`fallback`、`fallback_reason`、`measurement`、`grid_row_offset` | 无 |
+| `last_page_skip_rows` | 末页根据实测净位移（失败时回退指令距离）计算要跳过前面几行 | `page`、`actual_drag`（总指令距离，含额外滚动）、`extra_drag`（触底额外滚动指令；旧 trace 无）、`raw_drag`（原始拖动指令；旧 trace 无）、`measured_displacement`、`row_height`、`total_rows`、`scrolled_rows`、`skip_rows`、`start_row`、`calculation`（`measured`/`command_fallback`）、`fallback`、`fallback_reason`、`measurement`、`grid_row_offset` | 无 |
 
 `page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**（滚动条判到底，或占用检测发现末尾空位）。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
 
@@ -126,7 +126,7 @@
 | --- | --- | --- | --- |
 | `scroll_start` | 开始一次渐进拖动翻页前 | `page`、`drag_start`、`drag_end`、`step`、`max_drag`、`row_height`、`scrollbar_check_pos`、`row_alignment_enabled`、`grid_row_offset`（当前页有效网格偏移） | 有（翻页前） |
 | `scroll_end` | `_progressive_drag` 结束 | `raw_distance`、`extra_drag`、`final_distance`、`stopped_early`、`is_last_page`、`row_height`、`step`、`max_drag`（均为指针指令距离；触发停止步已计入） | 无 |
-| `scroll_extra_row` | 检测到滚动条到底后、执行额外滚动一整行**之前** | `page`、`reason`、`raw_distance`、`extra_drag`、`row_height` | 有（额外滚动开始前，惯性等待之后） |
+| `scroll_extra_row` | 检测到滚动条到底后、执行额外滚动两行**之前** | `page`、`reason`、`raw_distance`、`extra_drag`（正常为 `2 × row_height`）、`row_height` | 有（额外滚动开始前，惯性等待之后） |
 | `scroll_after` | 翻页稳定后、行对齐之前 | `page`、`from_page`、`actual_distance`（指令距离）、`is_last_page`、`stop_requested`、`row_alignment_enabled`、`measured_displacement`、`measurement`（后两项末页测量时才有） | 有（翻页后；末页为回弹稳定后的帧） |
 | `gap_detection` | 暗带检测尝试（含失败原因） | `reason`、`row_height`、`expected_gap_centers`、`actual_gap_centers`、`valid_centers`、`offsets`、`median_offset`、`result` | 无 |
 | `row_alignment` | 行对齐决策与应用结果 | `row_height`、`offset`、`min_adjust`、`max_adjust`、`adjust`、`applied`、`clamped`、`reason` | 无 |
@@ -147,12 +147,12 @@
 
 `first_row_check` 的 `all_duplicate` 为 true 且开启了 `fix_page_flip_overscroll` 时，才会出现 `overscroll_correction` 与 `skip_markers_recheck` 的完整序列。
 
-`scroll_extra_row` 的帧是**原始拖动结束、额外滚动开始前**的画面。要判断“第一段渐进拖动有没有推动画面、是不是靠额外拖动才翻过去”，应比较 `scroll_start`（拖动前）→ `scroll_extra_row`（额外滚动前）→ `scroll_after`（额外滚动后）三帧；只看 `scroll_start` 与 `scroll_after` 无法区分两段拖动各自的贡献。
+`scroll_extra_row` 的帧是**原始拖动结束、额外滚动开始前**的画面。要判断“第一段渐进拖动有没有推动画面、是不是靠额外拖动才翻过去”，应比较 `scroll_start`（拖动前）→ `scroll_extra_row`（额外滚动前）→ `scroll_after`（额外滚动后）三帧；只看 `scroll_start` 与 `scroll_after` 无法区分两段拖动各自的贡献。触底时额外滚动两行（`_LAST_PAGE_EXTRA_ROWS = 2`），因为滚动条亮点检测会在滑块真正到轨道底端前几像素触发；只补一行时末页可能还差约 1/3 行，末行会被底部操作栏遮住。
 
 `scroll_end` 的 `raw_distance` / `final_distance` 是指针移动指令（含触发停止的那一步与额外滚动），不是画面实际位移；`scroll_after.actual_distance` 同义。末页实测净位移在 `scroll_after.measured_displacement` 与 `measurement` 中：
 
 - `measurement` 是 `measure_scroll_displacement` 的结果：`valid`、`displacement`（内容上移像素，正数）、`reason`、`support`（支持该位移的高置信条带数）、`peak_score`、`candidate_count`、`expected_min`/`expected_max`、`clusters`（候选位移簇）。`valid=false` 时 `displacement=null`，由 `last_page_skip_rows` 回退到指令距离并记 `fallback_reason`。
-- 旧 trace 没有这两个字段；查看器按旧逻辑显示。`scroll_after` 的目标页此时尚未做暗带校准，网格层在过渡帧上暂时按配置网格绘制。末页触底可能欠滚动（实测位移小于整页行高），这是正常现象，会体现在下一事件的 `grid_calibration`（`source=measured_shift`、`expected_offset`）与 `last_page_skip_rows`。
+- 旧 trace 没有这两个字段；查看器按旧逻辑显示。`scroll_after` 的目标页此时尚未做暗带校准，网格层在过渡帧上暂时按配置网格绘制。末页实测位移小于整页行高有两种情况：列表末尾按内容底端对齐（如 256px vs 310px，正常终态），或滚动条提前触发后额外滚动不够（如 `171357` 实测 410px、真正触底约 447px，末行被底部操作栏遮住）。两者都会体现在下一事件的 `grid_calibration`（`source=measured_shift`、`expected_offset`）与 `last_page_skip_rows`；后者现在用 `extra_drag`/`raw_drag` 区分总指令与原始拖动。
 
 ## 5. 查看器术语
 
@@ -201,10 +201,10 @@
 21. **在 `scroll_extra_row` 之后仍期待旧角标层/跳过层**：这些帧上画面已滚动，查看器会隐藏上一状态的角标、跳过与诊断，只保留配置网格等仍有效的覆盖层。
 22. **把 `page_occupancy.available=false` 当成“整页没卡、什么都不点”**：这是保守回退，`occupied_cells` 为全网格、`used_as_occupied=true`，引擎会照常点击；真正的空位截断只发生在 `available=true` 且 `end_of_list=true` 时。
 23. **把占用层当识别结果**：`page_occupancy` 只看卡片亮白底板，不做任何基质识别/分类；占用格仍要点击后走识别流程，空位截断依据是行优先前缀，不是固定行数或坐标。
-24. **把 `scroll_end.final_distance` / `scroll_after.actual_distance` 当成实际位移**：它们是指针指令距离（触发停止步与额外滚动均计入）；触底后游戏 clamp/回弹的部分不会成为净位移。看实际位移用 `scroll_after.measured_displacement` 与 `last_page_skip_rows.measured_displacement`，测量无效时看 `calculation=command_fallback` 与 `fallback_reason`。
+24. **把 `scroll_end.final_distance` / `scroll_after.actual_distance` 当成实际位移**：它们是指针指令距离（触发停止步与额外滚动两行均计入）；触底后游戏 clamp/回弹的部分不会成为净位移。看实际位移用 `scroll_after.measured_displacement` 与 `last_page_skip_rows.measured_displacement`，测量无效时看 `calculation=command_fallback` 与 `fallback_reason`；回退口径会用 `actual_drag - extra_drag` 还原原始拖动距离，不要再按“总指令 − 一行”估算。
 25. **把 `measurement.valid=false` 当成扫描失败**：它只是净位移测量不可信，末页跳行会回退指令距离（`fallback=true`），扫描继续；`no_candidate_in_range` / `low_confidence` 可能是整页翻出导致旧内容几乎不可见，属于预期回退。
-26. **把末页“欠滚动”当成拖动失败，或把暗带相位绕回负值**：触底后额外滚动一行会被 clamp，实测净位移常小于整页行高（如 256px vs 310px）。此时 `grid_calibration.expected_offset` 可能超过半行（如 +72px），暗带原始相位可能是等价的负值（如 -27）或接近半行的 +73；正式偏移必须采用与行索引连续的那个代表值。若仍按旧 ±45% 上限或“取最近 0 的相位”，会回退配置网格或错一行，表现为点击落暗带、占用误判整页全满、末行空位漏检。
-27. **把末行被底部渐变遮住的角标当成“没有锁定/弃用标记”**：末页触底后最后一行停在 y≈893 的渐变区，角标下半部被暗色盖住，普通灰度匹配分数会掉到 0.33~0.42；这不是没有角标，也不是继续拖动就能解决（滚动条已到底）。正式跳过看 `skip_marker_scan.cells[].skipped` / `page_start.skipped_cells`，它们会走低对比度回退；`actual_markers` 整帧定位仍是普通阈值 0.80，可能看不到这些角标，不要据此判断漏跳。
+26. **把末页“实测小于整页行高”都当成拖动失败或都当成正常，或把暗带相位绕回负值**：要区分两类。列表末尾按内容底端对齐时，最后一行不必落在行边界（如 256px vs 310px），这是正常终态，`grid_calibration.expected_offset` 可能超过半行（如 +72px），暗带原始相位可能是等价的负值（如 -27）或接近半行的 +73；正式偏移必须采用与行索引连续的代表值。另一类是滚动条亮点检测提前触发、额外滚动不够：末页会真的少滚一段（`171357` 的 410px vs 447px，偏移 +108 vs 触底约 +72，末行 y≈930 vs ≈894），末行被底栏遮住；新代码靠额外拖两行越过余量。判断是否触底看 `grid_calibration.offset` 与末行 y（1080p 约 +72 / y≈894），不要只看“检测到了滚动条到底”。若仍按旧 ±45% 上限或“取最近 0 的相位”，会回退配置网格或错一行，表现为点击落暗带、占用误判整页全满、末行空位漏检。
+27. **把末行被底部渐变遮住的角标当成“没有锁定/弃用标记”，或以为只要角标回退就能兜住所有情况**：真正触底后最后一行停在 y≈894 的渐变区，角标下半部被暗色盖住，普通灰度匹配分数会掉到 0.33~0.42；这不是没有角标，`skip_marker_scan.cells[].skipped` / `page_start.skipped_cells` 会走低对比度回退。但若末行还在 y≈930（`171357` 的偏移 +108），角标完全落在底部操作栏下方（搜索窗 y≈966~1007），回退也无能为力——这是没到真正底端，要先靠额外拖两行解决。排查时先看网格偏移/末行 y，再看角标分数；`actual_markers` 整帧定位仍是普通阈值 0.80，可能看不到被渐变压暗的角标，不要据此判断漏跳。
 
 ## 7. 代码入口
 

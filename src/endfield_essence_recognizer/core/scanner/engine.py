@@ -98,6 +98,13 @@ _SCROLL_SETTLE_MAX_ATTEMPTS = 5
 #: 相邻两张帧的抽样平均像素差不超过该值即视为画面已稳定。
 _SCROLL_STABLE_DIFF_THRESHOLD = 1.5
 
+#: 触底后额外拖动覆盖的行数。滚动条亮点检测框（`SCROLLBAR_CHECK_POS` 及
+#: 半高 2）会在滑块真正到达轨道底端前几像素就触发；只多拖一行时，实测净
+#: 位移可能仍差约 1/3 行（如 1920×1080 末页只到 410px，真正触底需约 447px），
+#: 导致末行卡片下半部与状态角标被底部操作栏遮住。额外拖两行以越过这段余量，
+#: 多出的部分由游戏 clamp/回弹吸收，不影响实测口径。
+_LAST_PAGE_EXTRA_ROWS = 2
+
 
 @dataclass
 class _CleanupRecord:
@@ -784,6 +791,8 @@ class ScannerEngine:
         self._page_grid_offsets: dict[int, int] = {}
         # 上一次翻页（末页）的实测净位移；供下一次循环的末页跳行使用
         self._last_scroll_measurement: ScrollDisplacement | None = None
+        # 上一次翻页的额外滚动指令距离；供末页跳行回退口径扣除额外滚动
+        self._last_scroll_extra_drag: int | None = None
 
         from endfield_essence_recognizer.utils.log import str_properties_and_attrs
 
@@ -2480,11 +2489,18 @@ class DraggableScannerEngine(ScannerEngine):
                     and last_measurement.displacement is not None
                     else None
                 )
+                extra_drag = self._last_scroll_extra_drag
+                raw_drag = max(
+                    0,
+                    progressive_drag_distance
+                    - (extra_drag if extra_drag is not None else 0),
+                )
                 skip_rows = self._calculate_skip_rows(
                     progressive_drag_distance,
                     row_height,
                     total_rows,
                     measured_displacement=measured_displacement,
+                    extra_drag=extra_drag,
                 )
                 scrolled_rows = max(0, total_rows - skip_rows)
                 start_row = max(0, min(skip_rows, total_rows - 1))
@@ -2520,6 +2536,8 @@ class DraggableScannerEngine(ScannerEngine):
                     {
                         "page": page_count,
                         "actual_drag": progressive_drag_distance,
+                        "extra_drag": extra_drag,
+                        "raw_drag": raw_drag,
                         "row_height": row_height,
                         "total_rows": total_rows,
                         "skip_rows": skip_rows,
@@ -3259,7 +3277,7 @@ class DraggableScannerEngine(ScannerEngine):
             stop_event: 停止事件
             step: 每次拖动的像素数
             max_drag: 最大拖动距离
-            row_height: 行高（用于计算是否需要额外滚动到整行位置）
+            row_height: 行高（用于计算触底后额外滚动多少行，确保真正滚到列表底端）
             page: 当前页号；仅用于给调试帧带上页上下文
 
         Returns:
@@ -3291,18 +3309,21 @@ class DraggableScannerEngine(ScannerEngine):
         is_last_page = stopped_early
         raw_distance = actual_distance
         extra_drag = 0
+        self._last_scroll_extra_drag = 0
 
         if is_last_page:
             logger.info(f"检测到滚动条到底，已拖动 {actual_distance}px")
 
-            # 检测到滚动条到底时，额外多滚动一整行
-            # 因为检测点可能正好在倒数第二行，需要确保最后一行完全滚出
+            # 检测到滚动条到底时，再多拖两行。亮点检测框会在滑块真正到轨道
+            # 底端前几像素就触发，只补一行时末页仍可能差约 1/3 行，底部操作栏
+            # 会遮住最后一行卡片的状态角标；补两行越过余量，由游戏 clamp/回弹吸收。
             if row_height > 0:
                 scrolled_rows = actual_distance / row_height
-                # 额外滚动一整行确保滚动到位
-                extra_drag = row_height
+                extra_drag = row_height * _LAST_PAGE_EXTRA_ROWS
+                self._last_scroll_extra_drag = extra_drag
                 logger.info(
-                    f"已滚动 {scrolled_rows:.3f} 行，额外滚动一整行 {extra_drag}px 确保到位"
+                    f"已滚动 {scrolled_rows:.3f} 行，额外滚动 {_LAST_PAGE_EXTRA_ROWS} 行"
+                    f"（{extra_drag}px）确保真正触底"
                 )
                 # 等待惯性滚动停止；这里抓的帧是“原始拖动结束、额外滚动开始前”
                 # 的画面，用来区分第一段渐进拖动与额外那一下各自造成了多少位移。
@@ -3350,14 +3371,17 @@ class DraggableScannerEngine(ScannerEngine):
         total_rows: int,
         *,
         measured_displacement: int | None = None,
+        extra_drag: int | None = None,
     ) -> int:
         """
         计算末页需要跳过的行数：优先使用实测画面净位移，失败时回退指令距离。
 
         实测位移已经包含触底额外滚动被 clamp/弹回后的净效果，因此
         ``scrolled_rows = ceil(measured_displacement / row_height)``，不再减 1；
-        回退路径仍用旧的 ``ceil(actual_drag / row_height) - 1`` 近似额外滚动，
-        并把滚动行数夹到 ``[0, total_rows]``，避免返回负的跳过行数。
+        回退路径若知道本次额外滚动距离，则先用 ``actual_drag - extra_drag``
+        还原额外滚动前的原始拖动距离再估算滚动行数；未知时才沿用旧的
+        ``ceil(actual_drag / row_height) - 1`` 近似。两种情况都把滚动行数夹到
+        ``[0, total_rows]``，避免返回负的跳过行数。
 
         Args:
             actual_drag: 本次翻页的指令距离（已含触发停止步与额外滚动）
@@ -3365,6 +3389,8 @@ class DraggableScannerEngine(ScannerEngine):
             total_rows: 当前页总行数
             measured_displacement: 翻页前后帧配准得到的实际净位移；为 None 时
                 走指令距离回退。
+            extra_drag: 本次翻页的额外滚动指令距离；为 None 表示调用方未提供
+                （旧调用/旧 trace），回退时按旧的减一行口径估算。
 
         Returns:
             需要跳过的行数（``0..total_rows``）
@@ -3389,7 +3415,28 @@ class DraggableScannerEngine(ScannerEngine):
 
         if actual_drag <= 0:
             return 0
-        # 回退路径：指令距离包含额外滚动的一行，仍按旧口径减 1 行；
+        if extra_drag is not None:
+            # 额外滚动只负责把末页真正拉到底，不参与“翻了几行”的估算。
+            # 用额外滚动之前的原始拖动距离估算，避免多拖的两行把滚动行数
+            # 抬高、进而漏掉末页的新行。
+            raw_drag = max(0, actual_drag - max(0, extra_drag))
+            scrolled_rows = math.ceil(raw_drag / row_height) if raw_drag > 0 else 0
+            scrolled_rows = min(total_rows, scrolled_rows)
+            skip_rows = total_rows - scrolled_rows
+            logger.info(
+                "计算跳过行数（指令距离回退）: 总指令={}px，额外滚动={}px，"
+                "原始拖动={}px，行高={}px，滚动行数={:.3f}→{}，跳过={}行",
+                actual_drag,
+                extra_drag,
+                raw_drag,
+                row_height,
+                raw_drag / row_height,
+                scrolled_rows,
+                skip_rows,
+            )
+            return skip_rows
+
+        # 兼容路径：调用方未提供额外滚动距离时，仍按旧口径减 1 行。
         # 触发停止步已计入指令距离（见 progressive_drag_on_window）。
         scrolled_rows = max(0, math.ceil(actual_drag / row_height) - 1)
         scrolled_rows = min(total_rows, scrolled_rows)

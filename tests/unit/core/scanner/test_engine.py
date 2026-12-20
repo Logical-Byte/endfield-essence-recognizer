@@ -1530,8 +1530,10 @@ def test_progressive_drag_captures_frame_before_extra_scroll(
         page=5,
     )
 
-    assert distance == 308
+    # 原始拖动 153px + 触底额外拖动两行（2 × 155 = 310px）。
+    assert distance == 463
     assert is_last_page is True
+    assert engine._last_scroll_extra_drag == 310
     extra = [
         (kind, data, frame)
         for kind, data, frame in sink.events
@@ -1541,7 +1543,7 @@ def test_progressive_drag_captures_frame_before_extra_scroll(
     _kind, data, frame = extra[0]
     assert data["page"] == 5
     assert data["raw_distance"] == 153
-    assert data["extra_drag"] == 155
+    assert data["extra_drag"] == 310
     assert frame is not None
     assert frame.shape == (1080, 1920, 3)
 
@@ -1660,6 +1662,10 @@ def test_grid_calibration_falls_back_when_offset_out_of_range(
         (18, 256, 155, 72),
         (4, 256, 155, 58),
         (51, 308, 155, 53),
+        # 1920×1080 的 171357：第 1 页 +54、真正触底约 447 → 触底页 +72；
+        # 只补一行时实测 410 → +109（末行 y≈930，比触底低 36px）。
+        (54, 447, 155, 72),
+        (54, 410, 155, 109),
         (18, 200, 155, 128),
         (18, 236, 155, 92),
         (18, 310, 155, 18),
@@ -2303,6 +2309,28 @@ def test_calculate_skip_rows_prefers_measured_displacement(
     assert engine._calculate_skip_rows(0, 155, 5) == 0
 
 
+def test_calculate_skip_rows_fallback_deducts_extra_drag(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """回退口径知道额外滚动距离时，按额外滚动之前的原始拖动距离估算滚动行数。"""
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    # 总指令 668 = 原始 358 + 额外 310；原始 358 / 155 -> 3 行，跳过 2 行。
+    assert engine._calculate_skip_rows(668, 155, 5, extra_drag=310) == 2
+    # 旧式单行额外滚动（155）同样只按原始 358 估算。
+    assert engine._calculate_skip_rows(513, 155, 5, extra_drag=155) == 2
+    # 原始 665 / 155 -> 5 行，夹住后跳过 0 行。
+    assert engine._calculate_skip_rows(975, 155, 5, extra_drag=310) == 0
+    # 未提供额外滚动距离时保留旧口径：ceil(668/155)-1=4，跳过 1 行。
+    assert engine._calculate_skip_rows(668, 155, 5) == 1
+
+
 def test_last_page_skip_rows_uses_measured_displacement(
     mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
 ):
@@ -2522,6 +2550,73 @@ def test_last_page_skip_rows_falls_back_to_command_distance(
     assert skip_event["fallback_reason"] == "low_confidence"
     assert skip_event["measurement"]["valid"] is False
     assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
+
+
+def test_last_page_skip_rows_fallback_uses_raw_drag_when_extra_known(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """回退路径扣除末页额外滚动：总指令 668 = 原始 358 + 额外 310，按 358 估算。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+
+    drag_calls = {"count": 0}
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        drag_calls["count"] += 1
+        if drag_calls["count"] == 1:
+            engine._last_scroll_extra_drag = 0
+            return 820, False
+        engine._last_scroll_extra_drag = 310
+        return 668, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        engine,
+        "_measure_scroll_displacement",
+        MagicMock(
+            return_value=_scroll_measurement_stub(
+                valid=False, displacement=None, reason="low_confidence"
+            )
+        ),
+    )
+
+    engine.execute(threading.Event())
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["actual_drag"] == 668
+    assert skip_event["extra_drag"] == 310
+    assert skip_event["raw_drag"] == 358
+    assert skip_event["scrolled_rows"] == 3
+    assert skip_event["skip_rows"] == 2
+    assert skip_event["start_row"] == 2
+    assert skip_event["calculation"] == "command_fallback"
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 2
 
 
 def test_capture_settled_scroll_frame_waits_for_stability(

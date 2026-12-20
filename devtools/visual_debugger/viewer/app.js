@@ -1496,7 +1496,9 @@
     } else if (kind === "last_page_skip_rows") {
       html += sectionTitle("末页跳过行");
       html += kvText("页号", event.page, "page");
-      html += kvText("指令距离", data.actual_drag, "actual_drag");
+      html += kvText("总指令距离", data.actual_drag, "actual_drag");
+      html += kvText("额外滚动", data.extra_drag, "extra_drag");
+      html += kvText("原始拖动距离", data.raw_drag, "raw_drag");
       html += kvText(
         "实测净位移",
         typeof data.measured_displacement === "number"
