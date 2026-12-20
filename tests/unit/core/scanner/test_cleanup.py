@@ -630,6 +630,25 @@ class TestVisitCleanupRecords:
         assert outcome == "aborted"
         assert engine._window_actions.click_calls == []
 
+    def test_visit_uses_page_grid_row_offset(
+        self, mock_scanner_context, mock_user_setting_manager, mock_profile
+    ):
+        """回访点击要复用该页扫描时的有效网格 Y 偏移，而不是配置坐标。"""
+        engine = build_engine(
+            mock_scanner_context, mock_user_setting_manager, mock_profile
+        )
+        engine._page_grid_offsets = {1: 50}
+        mock_profile.essence_icon_x_list = [100, 200]
+        mock_profile.essence_icon_y_list = [200, 355]
+        record = make_record(1, 0, 0, (4, 4, 2), "wpn_A", fingerprint="不匹配的指纹")
+
+        outcome = engine._visit_cleanup_records(
+            [record], threading.Event(), UserSetting()
+        )
+
+        assert outcome == "page_mismatch"
+        assert engine._window_actions.click_calls == [(100, 250)]
+
 
 # ── Draggable 导航 ──
 

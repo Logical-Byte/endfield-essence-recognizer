@@ -791,6 +791,90 @@ def test_debug_scan_reports_actual_markers_and_grid_offset(
     assert first["score"] >= _LOCATE_THRESHOLD
 
 
+def test_debug_scan_with_grid_row_offset_rechecks_shifted_page(
+    detector: SkipMarkerDetector,
+) -> None:
+    """传入本页校准偏移后，搜索窗与实测角标都应改用有效网格（配置坐标 + 偏移）。"""
+    from endfield_essence_recognizer.core.scanner.engine import detect_skipped_cells
+    from endfield_essence_recognizer.schemas.user_setting import UserSetting
+
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(
+        profile,
+        {(0, 0), (1, 2)},
+        _delete_template(),
+        marker_offset_x=_MARKER_TOP_LEFT_DX,
+        marker_offset_y=_MARKER_TOP_LEFT_DY,
+        marker_shift_y=50,
+        card_shift_y=50,
+    )
+    page[5:25, 22:42] = _delete_template()
+
+    class _FrameSource:
+        def screenshot(self):
+            return page
+
+    events: list[tuple[str, dict[str, object], object | None]] = []
+    skipped = detect_skipped_cells(
+        _FrameSource(),
+        SimpleNamespace(skip_marker_detector=detector),
+        profile,
+        UserSetting(
+            skip_locked_essence=True,
+            skip_deprecated_essence=True,
+        ),
+        debug_emit=lambda kind, data, frame: events.append((kind, data, frame)),
+        page=1,
+        reason="page_start",
+        grid_row_offset=50,
+    )
+
+    assert skipped == {
+        (0, 0): SkipMarkerLabel.DEPRECATED,
+        (1, 2): SkipMarkerLabel.DEPRECATED,
+    }
+    assert len(events) == 1
+    _kind, data, _frame = events[0]
+    assert data["grid_row_offset"] == 50
+    # 相对有效网格的残余偏移应为 0，说明校准后搜索窗与实测角标已对齐。
+    assert data["marker_grid_offset"] == {
+        "x": 0,
+        "y": 0,
+        "samples": 2,
+        "x_min": 0,
+        "x_max": 0,
+        "y_min": 0,
+        "y_max": 0,
+    }
+    cells = data["cells"]
+    hit = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 0))
+    assert hit["center"] == {"x": 90, "y": 93 + 50}
+    assert hit["window"] == {
+        "x0": 90 + _SEARCH_OFFSET_X,
+        "y0": 93 + 50 + _SEARCH_OFFSET_Y,
+        "x1": 90 + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+        "y1": 93 + 50 + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+    }
+    markers = data["actual_markers"]
+    assert len(markers) == 3
+    outside, first, second = markers
+    assert (outside["row"], outside["col"]) == (None, None)
+    assert (first["row"], first["col"], first["offset"]) == (
+        0,
+        0,
+        {"x": 0, "y": 0},
+    )
+    assert (second["row"], second["col"], second["offset"]) == (
+        1,
+        2,
+        {"x": 0, "y": 0},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. 真实截图实测
 # ---------------------------------------------------------------------------

@@ -400,9 +400,9 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 按当前 profile 的 `essence_icon_x_list × essence_icon_y_list` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先按暗带校准本页有效网格 Y（见 6.4），再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
-- 自动翻页引擎的每页处理：
+- 自动翻页引擎的每页处理（每页开始前先用暗带校准有效网格 Y，见 6.4）：
   - **第 1 页**：`_scan_current_page(start_row_index=0)`；
   - **非首页、非末页**：先 `_scan_single_row(0)`（同时用于过冲检测），再扫描第 2 行起（索引 1）；
   - **最后一页**（`is_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
@@ -420,9 +420,13 @@
 - `is_last_page` 的语义是“**翻页后/拖动后已到列表底部，接下来这页是最后一页**”，不是“当前页已经扫完”。循环会在下一轮按末页跳过行数扫描，然后结束。
 - **滚动条顶部检测**（`_check_scrollbar_at_top`）：冗余清理回页首时使用 `SCROLLBAR_TOP_CHECK_POS`（1080p 为 `(1453, 130)`，右/上边距恒定）做同样的亮点检测。本轮从未翻页时直接按第一页处理；翻过页则最多 3 次上拖 16 逻辑像素（模块常量 `_SCROLL_TOP_DRAG_PX`，不随分辨率缩放）尝试确认回到顶部；失败则放弃清理，不能按假定页码继续（指纹无法区分相同内容）。
 
-### 6.4 行对齐：暗带间隙、期望间隙与微调
+### 6.4 网格 Y 校准与翻页后行对齐：暗带间隙、期望间隙与微调
 
-`fix_grid_row_offset_after_page_flip` 默认 `True`。`_align_grid_rows_after_drag` 在翻页拖动后、非末页时调用；`_detect_grid_row_offset` 通过卡片行之间的暗带估算当前网格偏移。
+`fix_grid_row_offset_after_page_flip` 默认 `True`，同时控制**每页有效网格 Y 校准**与**翻页后行对齐**。`_detect_grid_row_offset` 通过卡片行之间的暗带估算当前网格偏移。
+
+- **每页校准（`_calibrate_page_grid`）**：每页开始扫描前（含首屏与单页模式）、过冲 3/4 行校正后调用。原始偏移经暗带检测得到；|偏移| 超过 `round(row_height × 0.45)` 或检测失败时回退配置网格（offset=0），并保留 `raw_offset` 与原因供调试。有效网格 = 配置网格 + `offset`（仅 Y；X 列坐标不变）。
+- **应用范围**：点击 Y 坐标、`detect_skipped_cells` 搜索窗、`_collect_actual_marker_debug` 的实测角标映射都使用有效网格；`_page_grid_offsets` 记录每页偏移，冗余清理回访按记录页复用同一偏移。翻页后的 `_align_grid_rows_after_drag` 仍保留为物理纠偏与兜底，下一轮页首会再次校准。
+- **调试**：每次校准发出 `grid_calibration` 事件（`trigger`、`offset`、`raw_offset`、`source`、`reason`、`max_offset`）；`page_start` / `skip_marker_scan` 带 `grid_row_offset`，实测角标偏移相对有效网格计算。
 
 - **暗带间隙**：相邻卡片行之间的纯黑暗带（注释实测约 9px 厚）；`_detect_grid_row_offset` 对网格区域逐行求平均亮度，低于 `_GAP_BRIGHTNESS_THRESHOLD = 40.0` 的连续暗行归为一条暗带；相邻暗行间隔超过 `_GAP_BAND_GROUP_DISTANCE = 5` 就另起一条暗带。它用相对间距过滤噪声：一条暗带只有与前后某条暗带的中心距在 `row_height ± _GAP_SPACING_TOLERANCE (25)` 内才有效。
 - **期望间隙**：由 `essence_icon_y_list` 相邻两行中心的中点构成（实际公式中 `card_half` 相互抵消，结果就是相邻行按钮点击 Y 的中点）。对每条有效暗带，取最近的期望间隙，计算 `actual_center − expected_center`；最后取中位数并四舍五入作为偏移。
@@ -516,7 +520,7 @@
 | `redundant_cleanup_trigger` | `scan_complete` | 仅自然完成 / 所有情况（含手动停止） |
 | `redundant_action` | `deprecate` | 冗余基质的动作；经 `decide_actions(target_action=redundant_action)` 执行 |
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
-| `fix_grid_row_offset_after_page_flip` | `true` | 翻页后暗带行对齐；拖动已判定到底（`is_last_page=True`）时不执行；对齐后再次检测到底的情况已先对齐；清理导航会复现 |
+| `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；失败或 >±45% 行高回退配置网格）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
 | `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |

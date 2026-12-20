@@ -100,6 +100,31 @@ class _CleanupRecord:
     """最终归属武器 ID（级联可转移）。"""
 
 
+@dataclass(frozen=True)
+class _GridCalibration:
+    """单页网格行偏移的校准结果（仅 Y 方向）。
+
+    ``offset`` 是要加到配置网格 Y 坐标上的有效偏移量；``raw_offset`` 是暗带
+    检测的原始结果（即使因超限被回退也会保留，供调试排查）。``source`` 为
+    ``dark_bands`` / ``config_fallback`` / ``config``。
+    """
+
+    page: int
+    trigger: str
+    enabled: bool
+    row_height: int
+    offset: int
+    raw_offset: int | None
+    source: str
+    reason: str
+    max_offset: int
+
+
+def _shift_icon_y_list(icon_y_list: list[int], offset: int) -> list[int]:
+    """把配置网格行坐标整体平移为当前页的有效点击坐标。"""
+    return [int(icon_y) + offset for icon_y in icon_y_list]
+
+
 def check_scene(
     image_source: ImageSource, ctx: ScannerContext, profile: ResolutionProfile
 ) -> bool:
@@ -134,15 +159,26 @@ def _collect_actual_marker_debug(
     frame: np.ndarray,
     detector: SkipMarkerDetector,
     profile: ResolutionProfile,
+    *,
+    grid_row_offset: int = 0,
 ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
-    """整帧定位实测角标，映射回配置网格并汇总偏移（仅调试可视化）。
+    """整帧定位实测角标，映射回有效网格并汇总偏移（仅调试可视化）。
 
     角标左上角相对卡片中心的实测偏移是固定值；据此反推角标所属的卡片中心，
-    再找最近的配置网格行列。只有行、列都在容差内的角标才参与偏移统计；
-    顶部残留行等网格外角标仍会返回，供查看器叠加显示。
+    再找最近的有效网格行列。有效网格是配置网格按本页校准出的 Y 偏移平移后的
+    结果；只有行、列都在容差内的角标才参与偏移统计；顶部残留行等网格外角标
+    仍会返回，供查看器叠加显示。
+
+    Args:
+        frame: 当前页整帧截图。
+        detector: 角标检测器。
+        profile: 配置布局（列不变，行按 ``grid_row_offset`` 平移）。
+        grid_row_offset: 本页有效网格的 Y 偏移。
     """
     icon_xs = [int(value) for value in profile.essence_icon_x_list]
-    icon_ys = [int(value) for value in profile.essence_icon_y_list]
+    icon_ys = _shift_icon_y_list(
+        [int(value) for value in profile.essence_icon_y_list], grid_row_offset
+    )
     if not icon_xs or not icon_ys:
         return [], None
 
@@ -218,6 +254,7 @@ def detect_skipped_cells(
     debug_emit: Callable[[str, dict[str, object], object | None], None] | None = None,
     page: int | None = None,
     reason: str = "page_start",
+    grid_row_offset: int = 0,
 ) -> dict[tuple[int, int], SkipMarkerLabel]:
     """整页扫描前检测哪些格子要跳过，以及跳过的原因（0 起算的 ``(row, col)``）。
 
@@ -241,6 +278,8 @@ def detect_skipped_cells(
             它们相对配置网格的偏移。
         page: 调试事件使用的页号。
         reason: 本次检测的触发原因（``page_start`` / ``overscroll_correction``）。
+        grid_row_offset: 本页有效网格相对配置网格的 Y 偏移（来自暗带校准）；
+            搜索窗、整帧实测角标映射和 ``find_marked_cells`` 都使用平移后的行坐标。
     """
     enabled_labels: set[SkipMarkerLabel] = set()
     if user_setting.skip_locked_essence:
@@ -250,6 +289,9 @@ def detect_skipped_cells(
     if not enabled_labels:
         return {}
 
+    icon_y_list = _shift_icon_y_list(
+        [int(value) for value in profile.essence_icon_y_list], grid_row_offset
+    )
     detector = ctx.skip_marker_detector
     usable_labels = detector.loaded_labels & enabled_labels
     if not usable_labels:
@@ -267,7 +309,7 @@ def detect_skipped_cells(
         frame = image_source.screenshot()
         marked_cells: dict[tuple[int, int], SkipMarkerLabel] = {}
         marker_cells: list[dict[str, object]] = []
-        for row, icon_y in enumerate(profile.essence_icon_y_list):
+        for row, icon_y in enumerate(icon_y_list):
             for col, icon_x in enumerate(profile.essence_icon_x_list):
                 center = Point(icon_x, icon_y)
                 lock_label, lock_score = detector.score_cell_by_label(
@@ -309,7 +351,10 @@ def detect_skipped_cells(
                 )
         try:
             actual_markers, marker_grid_offset = _collect_actual_marker_debug(
-                frame, detector, profile
+                frame,
+                detector,
+                profile,
+                grid_row_offset=grid_row_offset,
             )
         except Exception as exc:
             logger.warning("角标实测定位失败（仅调试信息，不影响扫描）: {}", exc)
@@ -331,6 +376,7 @@ def detect_skipped_cells(
                     if label in usable_labels
                 ],
                 "marked_count": len(marked_cells),
+                "grid_row_offset": grid_row_offset,
                 "actual_marker_count": len(actual_markers),
                 "marker_grid_offset": marker_grid_offset,
                 "actual_markers": actual_markers,
@@ -342,7 +388,7 @@ def detect_skipped_cells(
         marked_cells = detector.find_marked_cells(
             image_source.screenshot(),
             profile.essence_icon_x_list,
-            profile.essence_icon_y_list,
+            icon_y_list,
         )
     skipped_cells = {
         cell: label for cell, label in marked_cells.items() if label in usable_labels
@@ -683,6 +729,8 @@ class ScannerEngine:
         self._cleanup_flipped_pages = False
         self._cleanup_corrected_pages: set[int] = set()
         self._cleanup_max_page = 1
+        # 每页暗带校准得到的有效网格 Y 偏移；清理回访按页复用以保持点击坐标一致
+        self._page_grid_offsets: dict[int, int] = {}
 
         from endfield_essence_recognizer.utils.log import str_properties_and_attrs
 
@@ -1107,9 +1155,10 @@ class ScannerEngine:
                 return "aborted"
 
             position = f"第{record.page}页第{record.row + 1}行第{record.col + 1}列"
+            page_row_offset = self._page_grid_offsets.get(record.page, 0)
             self._window_actions.click(
                 self._profile.essence_icon_x_list[record.col],
-                self._profile.essence_icon_y_list[record.row],
+                self._profile.essence_icon_y_list[record.row] + page_row_offset,
             )
             self._window_actions.wait(0.3)
 
@@ -1348,6 +1397,334 @@ class ScannerEngine:
                 self._weapon_essence_counts.get(weapon_id, 0) + 1
             )
 
+    # 暗带检测阈值：间隙行的平均亮度远低于卡片区域（间隙 < 25，卡片 > 50）
+    _GAP_BRIGHTNESS_THRESHOLD: float = 40.0
+    # 连续暗行归为同一条暗带的最大间距（像素）
+    _GAP_BAND_GROUP_DISTANCE: int = 5
+    # 暗带间距与期望行高匹配时的最大偏差（像素），用于过滤噪声暗带
+    _GAP_SPACING_TOLERANCE: int = 25
+
+    def _calibrate_page_grid(
+        self,
+        page: int,
+        icon_x_list: list[int],
+        icon_y_list: list[int],
+        *,
+        enabled: bool,
+        trigger: str,
+    ) -> _GridCalibration:
+        """通过当前页暗带估算有效网格的 Y 偏移（仅调试与扫描使用）。
+
+        有效网格 = 配置网格 + 本页校准偏移。偏移会应用于点击坐标、角标搜索窗、
+        整帧实测角标映射；暗带检测失败或偏移超过 ±45% 行高时回退配置网格，
+        避免把异常偏移带进后续识别。
+
+        Args:
+            page: 1 起算的页号。
+            icon_x_list: 配置网格列坐标。
+            icon_y_list: 配置网格行坐标。
+            enabled: 是否启用网格校准（沿用 ``fix_grid_row_offset_after_page_flip``）。
+            trigger: 触发原因（``page_start`` / ``overscroll_correction``）。
+
+        Returns:
+            本页校准结果；同时写入 ``_page_grid_offsets`` 供清理回访复用。
+        """
+        row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
+        max_offset = round(row_height * 0.45) if row_height > 0 else 0
+        raw_offset: int | None = None
+
+        if not enabled:
+            offset = 0
+            source = "config"
+            reason = "disabled_by_setting"
+        elif not icon_x_list or row_height <= 0:
+            offset = 0
+            source = "config_fallback"
+            reason = "invalid_grid"
+        else:
+            raw_offset = self._detect_grid_row_offset(
+                icon_x_list, icon_y_list, row_height
+            )
+            if raw_offset is None:
+                offset = 0
+                source = "config_fallback"
+                reason = "detection_failed"
+            elif abs(raw_offset) > max_offset:
+                offset = 0
+                source = "config_fallback"
+                reason = "offset_out_of_range"
+            else:
+                offset = raw_offset
+                source = "dark_bands"
+                reason = "applied"
+
+        calibration = _GridCalibration(
+            page=page,
+            trigger=trigger,
+            enabled=enabled,
+            row_height=row_height,
+            offset=offset,
+            raw_offset=raw_offset,
+            source=source,
+            reason=reason,
+            max_offset=max_offset,
+        )
+        self._page_grid_offsets[page] = offset
+        self._debug_emit(
+            "grid_calibration",
+            {
+                "page": page,
+                "trigger": trigger,
+                "enabled": enabled,
+                "row_height": row_height,
+                "offset": offset,
+                "raw_offset": raw_offset,
+                "source": source,
+                "reason": reason,
+                "max_offset": max_offset,
+            },
+        )
+        if offset:
+            logger.debug(
+                "第 {} 页网格校准：有效 Y 偏移 {}px（{}）", page, offset, source
+            )
+        elif source == "config_fallback":
+            logger.debug(
+                "第 {} 页网格校准失败，回退配置网格：{}（原始偏移={}）",
+                page,
+                reason,
+                raw_offset,
+            )
+        return calibration
+
+    def _detect_grid_row_offset(
+        self,
+        icon_x_list: list[int],
+        icon_y_list: list[int],
+        row_height: int,
+    ) -> int | None:
+        """通过检测卡片行之间的暗带（间隙）来估算网格行偏移量。
+
+        原理：游戏界面中，相邻卡片行之间存在约 9px 厚的纯黑暗带（亮度 < 25），
+        间距恒定等于 row_height。通过定位暗带的实际 Y 坐标并与期望位置比较，
+        即可精确计算出翻页后的行偏移。
+
+        Args:
+            icon_x_list: 基质图标列坐标列表（用于确定截图水平范围）。
+            icon_y_list: 基质图标行坐标列表（用于计算期望间隙位置）。
+            row_height: 相邻行中心的间距（像素）。
+
+        Returns:
+            检测到的偏移量（像素），未检测到时返回 None。
+        """
+        card_half = row_height // 2
+        # 期望间隙中心：相邻两行之间，上行底部与下行顶部的中点
+        expected_gap_centers: list[float] = []
+        for gap_index in range(len(icon_y_list) - 1):
+            gap_center = (
+                icon_y_list[gap_index]
+                + card_half
+                + icon_y_list[gap_index + 1]
+                - card_half
+            ) / 2.0
+            expected_gap_centers.append(gap_center)
+
+        if not expected_gap_centers:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "insufficient_rows",
+                    "row_height": row_height,
+                    "expected_gap_centers": [],
+                },
+            )
+            logger.debug("跳过间隙检测：不足 2 行")
+            return None
+
+        # 截取网格区域（避开左右边缘 UI 干扰，取卡片列跨度内侧）
+        x_min = max(0, min(icon_x_list) - 20)
+        x_max = max(icon_x_list) + 20 + 1
+        client_width, client_height = self._image_source.get_client_size()
+        x_max = min(client_width, x_max)
+
+        # 垂直范围：从首行上方到末行下方，留出 margin
+        margin = row_height
+        y_min = max(0, min(icon_y_list) - margin)
+        y_max = min(client_height, max(icon_y_list) + margin + 1)
+
+        if x_max <= x_min or y_max <= y_min:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "invalid_roi",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
+            return None
+
+        try:
+            screenshot = self._image_source.screenshot(
+                Region(Point(x_min, y_min), Point(x_max, y_max))
+            )
+        except Exception as exc:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "screenshot_failed",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                    "error": str(exc),
+                },
+            )
+            logger.debug("间隙检测截图失败：{}", exc)
+            return None
+
+        if screenshot.size == 0:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "empty_screenshot",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
+            return None
+
+        # 计算每行的平均亮度（取 RGB 三通道均值）
+        gray = screenshot[:, :, :3].astype(np.float32).mean(axis=(1, 2))
+
+        # 找出亮度低于阈值的暗行
+        dark_rows: list[int] = []
+        for row_index in range(len(gray)):
+            if gray[row_index] < self._GAP_BRIGHTNESS_THRESHOLD:
+                dark_rows.append(row_index)
+
+        if not dark_rows:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "no_dark_rows",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                },
+            )
+            logger.debug(
+                "间隙检测：未找到暗行（阈值={}）", self._GAP_BRIGHTNESS_THRESHOLD
+            )
+            return None
+
+        # 将连续暗行分组为暗带（间隙），间距超过阈值则断开
+        gap_bands: list[tuple[int, int]] = []
+        band_start = dark_rows[0]
+        band_prev = dark_rows[0]
+        for row_index in dark_rows[1:]:
+            if row_index - band_prev > self._GAP_BAND_GROUP_DISTANCE:
+                gap_bands.append((band_start, band_prev))
+                band_start = row_index
+            band_prev = row_index
+        gap_bands.append((band_start, band_prev))
+
+        # 取每条暗带的中心 Y（转换为截图全局坐标）
+        actual_gap_centers = [
+            (band_top + band_bottom) / 2.0 + y_min
+            for band_top, band_bottom in gap_bands
+        ]
+
+        logger.debug(
+            "间隙检测：找到 {} 条暗带，y={}，期望 {} 个间隙",
+            len(gap_bands),
+            [round(c) for c in actual_gap_centers],
+            len(expected_gap_centers),
+        )
+
+        # 用相对间距过滤噪声暗带：相邻暗带间距应约等于 row_height
+        # 这样即使整体偏移很大，只要间距正确就能识别出真正的行间隙
+        spacing_tol = self._GAP_SPACING_TOLERANCE
+        valid_centers: list[float] = []
+        for i in range(len(gap_bands)):
+            band_top, band_bottom = gap_bands[i]
+            band_center = (band_top + band_bottom) / 2.0 + y_min
+            # 检查与前后暗带的间距是否约等于 row_height
+            has_valid_neighbor = False
+            if i > 0:
+                prev_top, prev_bottom = gap_bands[i - 1]
+                prev_center = (prev_top + prev_bottom) / 2.0 + y_min
+                if abs((band_center - prev_center) - row_height) <= spacing_tol:
+                    has_valid_neighbor = True
+            if i < len(gap_bands) - 1:
+                next_top, next_bottom = gap_bands[i + 1]
+                next_center = (next_top + next_bottom) / 2.0 + y_min
+                if abs((next_center - band_center) - row_height) <= spacing_tol:
+                    has_valid_neighbor = True
+            if has_valid_neighbor:
+                valid_centers.append(band_center)
+
+        logger.debug(
+            "间隙检测：{} 条暗带，y={}，期望 {} 个间隙，{} 条间距有效",
+            len(gap_bands),
+            [round((t + b) / 2.0 + y_min) for t, b in gap_bands],
+            len(expected_gap_centers),
+            len(valid_centers),
+        )
+
+        if not valid_centers:
+            self._debug_emit(
+                "gap_detection",
+                {
+                    "reason": "no_valid_spacing",
+                    "row_height": row_height,
+                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                    "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
+                },
+            )
+            logger.debug(
+                "间隙检测：无暗带间距匹配行高（±{}px）",
+                spacing_tol,
+            )
+            return None
+
+        # 对每条有效暗带，找最近的期望间隙，计算偏移量
+        offsets: list[float] = []
+        for actual_center in valid_centers:
+            best_distance = float("inf")
+            best_offset = 0.0
+            for expected_center in expected_gap_centers:
+                distance = abs(actual_center - expected_center)
+                if distance < best_distance:
+                    best_distance = distance
+                    best_offset = actual_center - expected_center
+            offsets.append(best_offset)
+
+        if not offsets:
+            return None
+
+        # 取中位数作为最终偏移量（抵抗个别异常值）
+        offsets.sort()
+        median_offset = offsets[len(offsets) // 2]
+        result = round(median_offset)
+
+        logger.debug(
+            "间隙检测：偏移列表={}，中位数={:.1f}，结果={}",
+            [round(o) for o in offsets],
+            median_offset,
+            result,
+        )
+        self._debug_emit(
+            "gap_detection",
+            {
+                "reason": "ok",
+                "row_height": row_height,
+                "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
+                "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
+                "valid_centers": [round(c, 1) for c in valid_centers],
+                "offsets": [round(o, 1) for o in offsets],
+                "median_offset": round(median_offset, 1),
+                "result": result,
+            },
+        )
+        return result
+
     def _execute_grid_scan(self, stop_event: threading.Event) -> None:
         """
         Actual execution logic for a 9*5 grid pass.
@@ -1382,6 +1759,7 @@ class ScannerEngine:
         self._quality_rarity_counts = Counter()
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
+        self._page_grid_offsets = {}
 
         # 初始化冗余清理（实验性）状态
         self._init_cleanup_state(user_setting)
@@ -1408,6 +1786,18 @@ class ScannerEngine:
         icon_x_list = self._profile.essence_icon_x_list
         icon_y_list = self._profile.essence_icon_y_list
 
+        # 单页模式也在扫描前用暗带校准一次 Y 偏移：首屏同样可能因滚动位置
+        # 而整体偏上/偏下，直接按配置网格点击会点偏。
+        grid_calibration = self._calibrate_page_grid(
+            1,
+            icon_x_list,
+            icon_y_list,
+            enabled=user_setting.fix_grid_row_offset_after_page_flip,
+            trigger="page_start",
+        )
+        grid_row_offset = grid_calibration.offset
+        effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
+
         # 扫描前检测已锁定基质（开关关闭时为空集）
         skipped_cells = detect_skipped_cells(
             self._image_source,
@@ -1417,14 +1807,20 @@ class ScannerEngine:
             debug_emit=self._debug_callback(),
             page=1,
             reason="page_start",
+            grid_row_offset=grid_row_offset,
         )
-        self._debug_page_start(1, skipped_cells, single_page=True)
+        self._debug_page_start(
+            1,
+            skipped_cells,
+            single_page=True,
+            grid_row_offset=grid_row_offset,
+        )
 
         # 是否自然完成（未被打断）；冗余清理按此区分触发模式
         scan_completed_naturally = False
 
         for (i, relative_y), (j, relative_x) in itertools.product(
-            enumerate(icon_y_list), enumerate(icon_x_list)
+            enumerate(effective_y_list), enumerate(icon_x_list)
         ):
             if not self._window_actions.target_is_active:
                 logger.info("终末地窗口不在前台，停止基质扫描。")
@@ -1649,6 +2045,7 @@ class DraggableScannerEngine(ScannerEngine):
         self._quality_rarity_counts = Counter()
         self._skipped_marker_counts = Counter()
         self._skip_exact_level_counts = {}
+        self._page_grid_offsets = {}
         # 重置已扫描基质指纹集合（用于翻页去重检测）
         self._scanned_essence_hashes: set[str] = set()
 
@@ -1714,6 +2111,18 @@ class DraggableScannerEngine(ScannerEngine):
             if page_count > 1:
                 self._cleanup_flipped_pages = True
 
+            # 翻页/行对齐完成后，以当前页暗带重新校准有效网格 Y；首屏也校准，
+            # 因为初始滚动位置同样可能让整页相对配置网格偏移。
+            grid_calibration = self._calibrate_page_grid(
+                page_count,
+                icon_x_list,
+                icon_y_list,
+                enabled=user_setting.fix_grid_row_offset_after_page_flip,
+                trigger="page_start",
+            )
+            grid_row_offset = grid_calibration.offset
+            effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
+
             # 本页开始扫描前检测已锁定基质（翻页拖动已完成，页面内容已稳定）
             skipped_cells = detect_skipped_cells(
                 self._image_source,
@@ -1723,8 +2132,14 @@ class DraggableScannerEngine(ScannerEngine):
                 debug_emit=self._debug_callback(),
                 page=page_count,
                 reason="page_start",
+                grid_row_offset=grid_row_offset,
             )
-            self._debug_page_start(page_count, skipped_cells, is_last_page=is_last_page)
+            self._debug_page_start(
+                page_count,
+                skipped_cells,
+                is_last_page=is_last_page,
+                grid_row_offset=grid_row_offset,
+            )
 
             if is_last_page and page_count > 1:
                 # 最后一页：根据渐进滚动距离计算需要跳过的行数
@@ -1747,13 +2162,14 @@ class DraggableScannerEngine(ScannerEngine):
                         "total_rows": total_rows,
                         "skip_rows": skip_rows,
                         "start_row": start_row,
+                        "grid_row_offset": grid_row_offset,
                     },
                 )
                 self._scan_current_page(
                     stop_event,
                     user_setting,
                     icon_x_list,
-                    icon_y_list,
+                    effective_y_list,
                     start_row_index=start_row,
                     skipped_cells=skipped_cells,
                 )
@@ -1764,7 +2180,12 @@ class DraggableScannerEngine(ScannerEngine):
                 # 偏移记入 _cleanup_corrected_pages，清理导航时重放校正。
                 cleanup_snapshot = self._cleanup_records_snapshot()
                 all_dup = self._scan_single_row(
-                    0, stop_event, user_setting, icon_x_list, icon_y_list, skipped_cells
+                    0,
+                    stop_event,
+                    user_setting,
+                    icon_x_list,
+                    effective_y_list,
+                    skipped_cells,
                 )
                 self._debug_emit(
                     "first_row_check",
@@ -1795,6 +2216,16 @@ class DraggableScannerEngine(ScannerEngine):
                         },
                         self._debug_capture_frame(),
                     )
+                    # 3/4 行微调改变了页面内容位置，需重新校准有效网格
+                    grid_calibration = self._calibrate_page_grid(
+                        page_count,
+                        icon_x_list,
+                        icon_y_list,
+                        enabled=user_setting.fix_grid_row_offset_after_page_flip,
+                        trigger="overscroll_correction",
+                    )
+                    grid_row_offset = grid_calibration.offset
+                    effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
                     # 微调改变了页面内容位置，锁定角标随之移动，必须重新检测
                     skipped_cells = detect_skipped_cells(
                         self._image_source,
@@ -1804,6 +2235,7 @@ class DraggableScannerEngine(ScannerEngine):
                         debug_emit=self._debug_callback(),
                         page=page_count,
                         reason="overscroll_correction",
+                        grid_row_offset=grid_row_offset,
                     )
                     self._debug_emit(
                         "skip_markers_recheck",
@@ -1814,6 +2246,7 @@ class DraggableScannerEngine(ScannerEngine):
                                 for (row, col), label in sorted(skipped_cells.items())
                             ],
                             "reason": "overscroll_correction",
+                            "grid_row_offset": grid_row_offset,
                         },
                         self._debug_capture_frame(),
                     )
@@ -1822,7 +2255,7 @@ class DraggableScannerEngine(ScannerEngine):
                         stop_event,
                         user_setting,
                         icon_x_list,
-                        icon_y_list,
+                        effective_y_list,
                         skipped_cells,
                     )
                 elif all_dup:
@@ -1834,7 +2267,7 @@ class DraggableScannerEngine(ScannerEngine):
                     stop_event,
                     user_setting,
                     icon_x_list,
-                    icon_y_list,
+                    effective_y_list,
                     start_row_index=1,
                     skipped_cells=skipped_cells,
                 )
@@ -1844,7 +2277,7 @@ class DraggableScannerEngine(ScannerEngine):
                     stop_event,
                     user_setting,
                     icon_x_list,
-                    icon_y_list,
+                    effective_y_list,
                     start_row_index=0,
                     skipped_cells=skipped_cells,
                 )
@@ -1879,6 +2312,7 @@ class DraggableScannerEngine(ScannerEngine):
                             else None
                         ),
                         "row_alignment_enabled": user_setting.fix_grid_row_offset_after_page_flip,
+                        "grid_row_offset": grid_row_offset,
                     },
                     self._debug_capture_frame(),
                 )
@@ -2571,241 +3005,6 @@ class DraggableScannerEngine(ScannerEngine):
                 "reason": "applied",
             },
         )
-
-    # 暗带检测阈值：间隙行的平均亮度远低于卡片区域（间隙 < 25，卡片 > 50）
-    _GAP_BRIGHTNESS_THRESHOLD: float = 40.0
-    # 连续暗行归为同一条暗带的最大间距（像素）
-    _GAP_BAND_GROUP_DISTANCE: int = 5
-    # 暗带间距与期望行高匹配时的最大偏差（像素），用于过滤噪声暗带
-    _GAP_SPACING_TOLERANCE: int = 25
-
-    def _detect_grid_row_offset(
-        self,
-        icon_x_list: list[int],
-        icon_y_list: list[int],
-        row_height: int,
-    ) -> int | None:
-        """通过检测卡片行之间的暗带（间隙）来估算网格行偏移量。
-
-        原理：游戏界面中，相邻卡片行之间存在约 9px 厚的纯黑暗带（亮度 < 25），
-        间距恒定等于 row_height。通过定位暗带的实际 Y 坐标并与期望位置比较，
-        即可精确计算出翻页后的行偏移。
-
-        Args:
-            icon_x_list: 基质图标列坐标列表（用于确定截图水平范围）。
-            icon_y_list: 基质图标行坐标列表（用于计算期望间隙位置）。
-            row_height: 相邻行中心的间距（像素）。
-
-        Returns:
-            检测到的偏移量（像素），未检测到时返回 None。
-        """
-        card_half = row_height // 2
-        # 期望间隙中心：相邻两行之间，上行底部与下行顶部的中点
-        expected_gap_centers: list[float] = []
-        for gap_index in range(len(icon_y_list) - 1):
-            gap_center = (
-                icon_y_list[gap_index]
-                + card_half
-                + icon_y_list[gap_index + 1]
-                - card_half
-            ) / 2.0
-            expected_gap_centers.append(gap_center)
-
-        if not expected_gap_centers:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "insufficient_rows",
-                    "row_height": row_height,
-                    "expected_gap_centers": [],
-                },
-            )
-            logger.debug("跳过间隙检测：不足 2 行")
-            return None
-
-        # 截取网格区域（避开左右边缘 UI 干扰，取卡片列跨度内侧）
-        x_min = max(0, min(icon_x_list) - 20)
-        x_max = max(icon_x_list) + 20 + 1
-        client_width, client_height = self._image_source.get_client_size()
-        x_max = min(client_width, x_max)
-
-        # 垂直范围：从首行上方到末行下方，留出 margin
-        margin = row_height
-        y_min = max(0, min(icon_y_list) - margin)
-        y_max = min(client_height, max(icon_y_list) + margin + 1)
-
-        if x_max <= x_min or y_max <= y_min:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "invalid_roi",
-                    "row_height": row_height,
-                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                },
-            )
-            return None
-
-        try:
-            screenshot = self._image_source.screenshot(
-                Region(Point(x_min, y_min), Point(x_max, y_max))
-            )
-        except Exception as exc:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "screenshot_failed",
-                    "row_height": row_height,
-                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                    "error": str(exc),
-                },
-            )
-            logger.debug("间隙检测截图失败：{}", exc)
-            return None
-
-        if screenshot.size == 0:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "empty_screenshot",
-                    "row_height": row_height,
-                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                },
-            )
-            return None
-
-        # 计算每行的平均亮度（取 RGB 三通道均值）
-        gray = screenshot[:, :, :3].astype(np.float32).mean(axis=(1, 2))
-
-        # 找出亮度低于阈值的暗行
-        dark_rows: list[int] = []
-        for row_index in range(len(gray)):
-            if gray[row_index] < self._GAP_BRIGHTNESS_THRESHOLD:
-                dark_rows.append(row_index)
-
-        if not dark_rows:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "no_dark_rows",
-                    "row_height": row_height,
-                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                },
-            )
-            logger.debug(
-                "间隙检测：未找到暗行（阈值={}）", self._GAP_BRIGHTNESS_THRESHOLD
-            )
-            return None
-
-        # 将连续暗行分组为暗带（间隙），间距超过阈值则断开
-        gap_bands: list[tuple[int, int]] = []
-        band_start = dark_rows[0]
-        band_prev = dark_rows[0]
-        for row_index in dark_rows[1:]:
-            if row_index - band_prev > self._GAP_BAND_GROUP_DISTANCE:
-                gap_bands.append((band_start, band_prev))
-                band_start = row_index
-            band_prev = row_index
-        gap_bands.append((band_start, band_prev))
-
-        # 取每条暗带的中心 Y（转换为截图全局坐标）
-        actual_gap_centers = [
-            (band_top + band_bottom) / 2.0 + y_min
-            for band_top, band_bottom in gap_bands
-        ]
-
-        logger.debug(
-            "间隙检测：找到 {} 条暗带，y={}，期望 {} 个间隙",
-            len(gap_bands),
-            [round(c) for c in actual_gap_centers],
-            len(expected_gap_centers),
-        )
-
-        # 用相对间距过滤噪声暗带：相邻暗带间距应约等于 row_height
-        # 这样即使整体偏移很大，只要间距正确就能识别出真正的行间隙
-        spacing_tol = self._GAP_SPACING_TOLERANCE
-        valid_centers: list[float] = []
-        for i in range(len(gap_bands)):
-            band_top, band_bottom = gap_bands[i]
-            band_center = (band_top + band_bottom) / 2.0 + y_min
-            # 检查与前后暗带的间距是否约等于 row_height
-            has_valid_neighbor = False
-            if i > 0:
-                prev_top, prev_bottom = gap_bands[i - 1]
-                prev_center = (prev_top + prev_bottom) / 2.0 + y_min
-                if abs((band_center - prev_center) - row_height) <= spacing_tol:
-                    has_valid_neighbor = True
-            if i < len(gap_bands) - 1:
-                next_top, next_bottom = gap_bands[i + 1]
-                next_center = (next_top + next_bottom) / 2.0 + y_min
-                if abs((next_center - band_center) - row_height) <= spacing_tol:
-                    has_valid_neighbor = True
-            if has_valid_neighbor:
-                valid_centers.append(band_center)
-
-        logger.debug(
-            "间隙检测：{} 条暗带，y={}，期望 {} 个间隙，{} 条间距有效",
-            len(gap_bands),
-            [round((t + b) / 2.0 + y_min) for t, b in gap_bands],
-            len(expected_gap_centers),
-            len(valid_centers),
-        )
-
-        if not valid_centers:
-            self._debug_emit(
-                "gap_detection",
-                {
-                    "reason": "no_valid_spacing",
-                    "row_height": row_height,
-                    "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                    "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
-                },
-            )
-            logger.debug(
-                "间隙检测：无暗带间距匹配行高（±{}px）",
-                spacing_tol,
-            )
-            return None
-
-        # 对每条有效暗带，找最近的期望间隙，计算偏移量
-        offsets: list[float] = []
-        for actual_center in valid_centers:
-            best_distance = float("inf")
-            best_offset = 0.0
-            for expected_center in expected_gap_centers:
-                distance = abs(actual_center - expected_center)
-                if distance < best_distance:
-                    best_distance = distance
-                    best_offset = actual_center - expected_center
-            offsets.append(best_offset)
-
-        if not offsets:
-            return None
-
-        # 取中位数作为最终偏移量（抵抗个别异常值）
-        offsets.sort()
-        median_offset = offsets[len(offsets) // 2]
-        result = round(median_offset)
-
-        logger.debug(
-            "间隙检测：偏移列表={}，中位数={:.1f}，结果={}",
-            [round(o) for o in offsets],
-            median_offset,
-            result,
-        )
-        self._debug_emit(
-            "gap_detection",
-            {
-                "reason": "ok",
-                "row_height": row_height,
-                "expected_gap_centers": [round(c, 1) for c in expected_gap_centers],
-                "actual_gap_centers": [round(c, 1) for c in actual_gap_centers],
-                "valid_centers": [round(c, 1) for c in valid_centers],
-                "offsets": [round(o, 1) for o in offsets],
-                "median_offset": round(median_offset, 1),
-                "result": result,
-            },
-        )
-        return result
 
     def _scan_single_row(
         self,

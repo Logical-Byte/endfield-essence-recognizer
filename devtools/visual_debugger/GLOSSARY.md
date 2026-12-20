@@ -69,22 +69,23 @@
 | --- | --- | --- | --- |
 | `scan_start` | 开始执行扫描 | `engine` | 无 |
 | `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
-| `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
-| `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径） | 有 |
-| `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason` | 有 |
+| `grid_calibration` | 每页（或过冲校正后）用暗带校准有效网格 Y 偏移 | `page`、`trigger`（`page_start`/`overscroll_correction`）、`enabled`、`row_height`、`offset`（实际采用）、`raw_offset`（暗带原始值）、`source`（`dark_bands`/`config_fallback`/`config`）、`reason`（`applied`/`disabled_by_setting`/`detection_failed`/`offset_out_of_range`/`invalid_grid`）、`max_offset` | 无 |
+| `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`grid_row_offset`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
+| `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径）、`grid_row_offset`（有效网格 Y 偏移） | 有 |
+| `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason`、`grid_row_offset` | 有 |
 | `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
 | `overscroll_correction` | 因首行全部重复而执行过冲微调 | `page`、`reason`、`row_height`、`adjust_distance` | 有（修正后补帧） |
 | `last_page_skip_rows` | 末页根据实际拖动距离计算要跳过前面几行 | `page`、`actual_drag`、`row_height`、`total_rows`、`skip_rows`、`start_row` | 无 |
 
 `page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
 
-`skip_marker_scan` 是调试专用的“检测过程”事件：正式流程仍以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为最终跳过结果。`skip_marker_scan.cells` 为 5 行 × 列数（当前 13 列）的**当前配置网格**逐格结果；末页发生整页偏移时，这些窗口也会跟着偏移，正好用于暴露“网格与画面错位”。
+`skip_marker_scan` 是调试专用的“检测过程”事件：正式流程仍以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为最终跳过结果。`skip_marker_scan.cells` 为 5 行 × 列数（当前 13 列）的**本页有效网格**逐格结果；有效网格 = 配置网格 + `grid_row_offset`（未校准时为 0），所以窗口坐标已包含校准偏移。
 
 `skip_marker_scan` 的实测角标字段（新 trace 才有；仅调试可视化，不参与正式跳过）：
 
-- `actual_markers`：在网格左右外扩的整帧区域里做模板匹配定位到的全部角标，含配置网格之外的角标。每项含 `label`、`score`、`bbox`、`inferred_center`、`row`/`col`、`offset`。`inferred_center` 是“角标左上角减去实测固定偏移”反推的卡片中心；`row`/`col` 是最近的配置网格，偏差超过约 0.45 行高/列距时记为 `null`（网格外）。
+- `actual_markers`：在网格左右外扩的整帧区域里做模板匹配定位到的全部角标，含有效网格之外的角标。每项含 `label`、`score`、`bbox`、`inferred_center`、`row`/`col`、`offset`。`inferred_center` 是“角标左上角减去实测固定偏移”反推的卡片中心；`row`/`col` 是最近的有效网格，偏差超过约 0.45 行高/列距时记为 `null`（网格外）。
 - `actual_marker_count`：实测角标数量（含网格外角标）。
-- `marker_grid_offset`：可映射角标的 `offset` 中位数，含 `x`/`y`、`samples`、`x_min`/`x_max`、`y_min`/`y_max`；没有可映射样本时为 `null`。偏移按“实测卡片中心 − 配置网格中心”计算：`y>0` 表示实测更靠下，`x>0` 表示更靠右。它只是调试汇总，**不是**扫描器的自动校准结果。
+- `marker_grid_offset`：可映射角标的 `offset` 中位数，含 `x`/`y`、`samples`、`x_min`/`x_max`、`y_min`/`y_max`；没有可映射样本时为 `null`。偏移按“实测卡片中心 − 有效网格中心”计算：`y>0` 表示实测更靠下，`x>0` 表示更靠右。它只是调试汇总，剩余偏差应接近 0；扫描器实际采用的是 `grid_calibration.offset` / `grid_row_offset`。
 - 整帧定位使用比逐格搜索窗更高的匹配阈值（0.80），避免把错位时的噪声峰（约 0.71）当成实测角标；真角标实测为 0.89~0.97。
 
 ### 4.2 逐格识别与判定
@@ -116,7 +117,7 @@
 
 | kind | 含义 | 关键 data 字段 | 帧 |
 | --- | --- | --- | --- |
-| `scroll_start` | 开始一次渐进拖动翻页前 | `page`、`drag_start`、`drag_end`、`step`、`max_drag`、`row_height`、`scrollbar_check_pos`、`row_alignment_enabled` | 有（翻页前） |
+| `scroll_start` | 开始一次渐进拖动翻页前 | `page`、`drag_start`、`drag_end`、`step`、`max_drag`、`row_height`、`scrollbar_check_pos`、`row_alignment_enabled`、`grid_row_offset`（当前页有效网格偏移） | 有（翻页前） |
 | `scroll_end` | `_progressive_drag` 结束 | `raw_distance`、`extra_drag`、`final_distance`、`stopped_early`、`is_last_page`、`row_height`、`step`、`max_drag` | 无 |
 | `scroll_extra_row` | 检测到滚动条到底后、执行额外滚动一整行**之前** | `page`、`reason`、`raw_distance`、`extra_drag`、`row_height` | 有（额外滚动开始前，惯性等待之后） |
 | `scroll_after` | 翻页稳定后、行对齐之前 | `page`、`from_page`、`actual_distance`、`is_last_page`、`stop_requested`、`row_alignment_enabled` | 有（翻页后） |
@@ -147,19 +148,20 @@
 | --- | --- |
 | **事件时间线** | 左侧按钮列表；每个按钮对应一个 `events.jsonl` 事件，可用筛选与翻页跳转 |
 | **有效帧 / 最近帧** | 当前事件自身没有 `frame` 时，查看器按规则回退：`cell_click` 优先找同格下一次识别帧；其余事件找最近的前一条带帧事件 |
-| **网格层** | 按 `meta.layout` 的 `essence_icon_x_list`/`essence_icon_y_list` 画卡片格子；悬停显示该格到当前事件为止的识别/判定摘要 |
+| **网格层** | 按 `meta.layout` 的 `essence_icon_x_list`/`essence_icon_y_list` 再加上当前事件所属页的有效 `grid_row_offset` 画卡片格子；悬停显示该格到当前事件为止的识别/判定摘要 |
 | **角标检测层** | 画最近一次 `skip_marker_scan` 每格的 43×41 搜索窗；命中格高亮；同时叠加整帧实测角标（绿框，网格外为虚线框）；悬停显示锁定/弃用分、阈值、是否跳过，以及实测角标分数、推断卡片中心、最近网格与偏移 |
-| **诊断条** | 事件标题下方；显示当前页实测角标数量、`marker_grid_offset` 与错位警告；停在状态切换帧或旧 trace 时隐藏 |
+| **网格诊断条** | 事件标题下方；显示当前页最近一次 `grid_calibration` 的有效 Y 偏移、来源/回退原因；旧 trace 或尚未校准的翻页帧隐藏 |
+| **角标诊断条** | 事件标题下方；显示当前页有效网格偏移、实测角标数量、`marker_grid_offset` 残余偏移与错位警告；停在状态切换帧或旧 trace 时隐藏 |
 | **疑似未切换** | 连续两次点击的 `cell_decision.fingerprint` 相同（同一页、不同格）；对应 `recognition`/`cell_decision` 在时间线和详情里显示黄色警告。它只是启发式，不等于确认点到空位 |
 | **识别区域层** | 画 `recognition` 中的属性/稀有度/锁定/弃用 ROI 框与标签；悬停看分数和区域 |
 | **等级亮点层** | 画 `recognition.data.level_detection` 中每个等级亮点的标称点（十字）、搜索窗与采样点（圆点）；悬停显示亮度/阈值/是否计入等级 |
 | **跳过标记层** | 画 `page_start`/`skip_markers_recheck` 中扫描前跳过的格子（已锁定/已弃用） |
 | **判定层** | 高亮当前选中事件对应的格子，并按 `cell_decision` 的判定结果着色；数据面板给出分类/认领/动作详情 |
 | **翻页/对齐层** | 画拖动箭头、滚动条检测点、期望间隙（蓝虚线）、实际暗带（橙实线）与修正箭头；`row_alignment` 会复用前一条 `gap_detection` 的线 |
-| **控制台/详情面板** | 右侧区域；显示识别/等级亮点表格、角标检测分数、实测角标/网格偏移、判定字段与“疑似未切换”警告、翻页/对齐字段与完整原始 JSON |
+| **控制台/详情面板** | 右侧区域；显示识别/等级亮点表格、网格校准、角标检测分数、实测角标/残余偏移、判定字段与“疑似未切换”警告、翻页/对齐字段与完整原始 JSON |
 | **`?event=<seq>`** | 查看器 URL 参数；直接打开指定 `seq` 的事件，便于分享/复现 |
 
-在 `scroll_extra_row`、`scroll_after`、`overscroll_correction`、`row_alignment` 之后，画面已不再对应页首的角标/跳过检测状态；查看器会隐藏上一状态的角标检测层、跳过标记层和诊断条，避免把旧搜索窗套到已滚动的画面上。配置网格层仍按 `meta.layout` 绘制。
+在 `scroll_extra_row`、`scroll_after`、`overscroll_correction`、`row_alignment` 之后，画面已不再对应页首的角标/跳过检测状态；查看器会隐藏上一状态的角标检测层、跳过标记层和角标诊断条，避免把旧搜索窗套到已滚动的画面上。网格层仍按当前页已知的有效偏移绘制；`scroll_after` 的目标页此时尚未校准（下一个 `grid_calibration`/`page_start` 才给出），因此该过渡帧暂时按配置网格绘制；旧 trace 没有 `grid_row_offset` 时也是配置网格。
 
 ## 6. AI 容易误解的地方
 
@@ -180,7 +182,7 @@
 15. **把 `level_detection` 的 `nominal` 当实际采样点**：`nominal` 是布局标称坐标；`sampled` 是搜索窗内找到的最亮采样中心；`search_region` 是标称点周围的搜索范围。
 16. **把 `scroll_extra_row` 的帧当额外滚动后**：它的帧是额外滚动**之前**（原始拖动结束、惯性等待之后）；额外滚动后的画面看 `scroll_after` 或下一页 `page_start`。
 17. **把 `actual_markers` 与 `cells[].skipped` 混为一谈**：`cells` 是配置搜索窗逐格打分，`actual_markers` 是整帧模板匹配的位置；网格错位时两者会矛盾，这正是诊断目标。`actual_markers[].row=null` 表示角标在配置网格之外（如顶部残留行），不是没检测到角标。
-18. **把 `marker_grid_offset` 当扫描器的自动校准**：它只是“实测角标反推中心 − 配置网格中心”的中位数汇总；正式点击与跳过仍按配置网格执行。x 方向常见 -1/-2px 的列漂移，属于正常现象。
+18. **把 `marker_grid_offset` 当成校准偏移本身，或以为校准同时修 X/Y**：正式采用的是 `grid_calibration.offset` / `grid_row_offset`（仅 Y，来自暗带，用于点击与角标搜索窗）；`marker_grid_offset` 是相对有效网格的残余偏差，仅供调试对照。x 方向常见 -1/-2px 的列漂移，本轮不校准 X。`scroll_after` 帧的目标页尚未校准，网格层暂时按配置网格绘制。
 19. **以为实测角标也参与跳过**：不参与。正式跳过只看 `cells[].skipped` 与最终 `skipped_cells`；实测角标只供调试对照。
 20. **把“疑似未切换”当已确认的空位点击**：它只表示连续两次点击的判定指纹相同；也可能两张卡确实属性相同，需要结合画面和点击位置确认。
 21. **在 `scroll_extra_row` 之后仍期待旧角标层/跳过层**：这些帧上画面已滚动，查看器会隐藏上一状态的角标、跳过与诊断，只保留配置网格等仍有效的覆盖层。
