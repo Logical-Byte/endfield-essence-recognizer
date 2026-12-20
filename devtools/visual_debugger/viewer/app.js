@@ -678,7 +678,11 @@
       case "last_page_skip_rows": {
         const measured =
           data.calculation === "measured_tail"
-            ? `额外段补测 ${data.measured_displacement ?? "?"}px`
+            ? `额外段补测 ${data.measured_displacement ?? "?"}px${
+                data.measurement_conflict
+                  ? `（整帧 ${data.measurement?.displacement ?? "?"}px 冲突）`
+                  : ""
+              }`
             : typeof data.measured_displacement === "number"
               ? `实测 ${data.measured_displacement}px`
               : "回退指令距离";
@@ -764,21 +768,25 @@
     if (event.kind === "scroll_extra_row") {
       bits.push(`原始拖动 ${event.data?.raw_distance ?? "?"}px`);
     }
-    if (
-      event.kind === "scroll_after" &&
-      typeof event.data?.measured_displacement === "number"
-    ) {
-      bits.push(`实测位移 ${event.data.measured_displacement}px`);
-    } else if (
-      event.kind === "scroll_after" &&
-      event.data?.tail_measurement?.valid === true &&
-      typeof event.data.tail_measurement.displacement === "number"
-    ) {
-      bits.push(`额外段实测 ${event.data.tail_measurement.displacement}px`);
+    if (event.kind === "scroll_after") {
+      if (typeof event.data?.measured_displacement === "number") {
+        bits.push(`实测位移 ${event.data.measured_displacement}px`);
+      }
+      if (
+        event.data?.tail_measurement?.valid === true &&
+        typeof event.data.tail_measurement.displacement === "number"
+      ) {
+        bits.push(`额外段实测 ${event.data.tail_measurement.displacement}px`);
+      }
     }
     if (event.kind === "last_page_skip_rows") {
       if (event.data?.calculation === "measured_tail") {
         bits.push(`额外段补测 ${event.data?.measured_displacement ?? "?"}px`);
+        if (event.data?.measurement_conflict) {
+          bits.push(
+            `整帧实测 ${event.data?.measurement?.displacement ?? "?"}px 行数冲突`
+          );
+        }
       } else if (event.data?.fallback) {
         bits.push(
           `回退指令距离${event.data?.fallback_reason ? `（${event.data.fallback_reason}）` : ""}`
@@ -1469,6 +1477,8 @@
       if (data.tail_measurement) {
         html += sectionTitle("额外滚动段净位移测量");
         html += scrollMeasurementHtml(data.tail_measurement);
+        html +=
+          '<div class="muted" style="margin:6px 0">末页跳行会校验整帧实测与额外段补测的滚动行数；行数冲突时以补测为准，见 last_page_skip_rows 的 measurement_conflict。</div>';
       }
     } else if (kind === "scroll_extra_row") {
       html += sectionTitle("滚动到底（额外滚动前）");
@@ -1536,7 +1546,9 @@
       html += kvText("起始行", data.start_row, "start_row");
       const calculationText =
         data.calculation === "measured_tail"
-          ? "实测净位移（额外滚动段补测）"
+          ? data.measurement_conflict
+            ? "实测净位移（整帧行数冲突，采用额外段补测）"
+            : "实测净位移（额外滚动段补测）"
           : data.calculation === "command_fallback" || data.fallback
             ? "指令距离回退"
             : "实测净位移";
@@ -1545,6 +1557,24 @@
         calculationText,
         "calculation / fallback"
       );
+      if (
+        data.measurement_conflict &&
+        typeof data.measurement?.displacement === "number" &&
+        typeof data.tail_estimate?.total_displacement === "number"
+      ) {
+        const rowHeight = Number(data.row_height);
+        const rowsOf = (value) =>
+          rowHeight > 0 ? `${Math.ceil(value / rowHeight)} 行` : "? 行";
+        html += kvRow(
+          "整帧实测与补测冲突",
+          `整帧 ${data.measurement.displacement}px（${rowsOf(
+            data.measurement.displacement
+          )}）与补测 ${data.tail_estimate.total_displacement}px（${rowsOf(
+            data.tail_estimate.total_displacement
+          )}）不一致，采用补测值`,
+          "measurement_conflict"
+        );
+      }
       if (data.fallback_reason) {
         html += kvText(
           data.calculation === "measured_tail" ? "整帧实测失败原因" : "回退原因",
@@ -1554,7 +1584,11 @@
       }
       html += scrollMeasurementHtml(data.measurement);
       if (data.tail_measurement) {
-        html += sectionTitle("额外滚动段净位移测量");
+        html += sectionTitle(
+          data.calculation === "measured_tail"
+            ? "额外滚动段净位移测量（用于补测）"
+            : "额外滚动段净位移测量（用于校验）"
+        );
         html += scrollMeasurementHtml(data.tail_measurement);
       }
       if (data.tail_estimate) {

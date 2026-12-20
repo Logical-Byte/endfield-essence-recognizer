@@ -2487,6 +2487,7 @@ def test_last_page_skip_rows_uses_measured_displacement(
     assert skip_event["calculation"] == "measured"
     assert skip_event["fallback"] is False
     assert skip_event["fallback_reason"] is None
+    assert skip_event["measurement_conflict"] is False
     assert skip_event["measurement"]["displacement"] == 256
     assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
 
@@ -2583,6 +2584,7 @@ def test_last_page_skip_rows_uses_tail_measurement_when_pages_do_not_overlap(
     assert skip_event["calculation"] == "measured_tail"
     assert skip_event["fallback"] is False
     assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement_conflict"] is False
     assert skip_event["tail_measurement"]["displacement"] == 191
     assert skip_event["tail_estimate"] == {
         "previous_offset": 16,
@@ -2593,6 +2595,191 @@ def test_last_page_skip_rows_uses_tail_measurement_when_pages_do_not_overlap(
         "total_displacement": 753,
     }
     assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 0
+
+
+def test_last_page_skip_rows_prefers_tail_when_full_measurement_hits_row_alias(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整帧误匹配到差 3 行的行周期伪位移 276px 时，用额外段补测 742px 从第 1 行扫。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[4, 37])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    pre_extra_frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = pre_extra_frame
+        engine._last_scroll_extra_drag = 310
+        return 924, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    measure_mock = MagicMock(
+        side_effect=[
+            _scroll_measurement_stub(valid=True, displacement=276),
+            _scroll_measurement_stub(valid=True, displacement=178),
+        ]
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    # 整帧实测与额外段实测都会执行；即使整帧有效也要用补测校验行数。
+    assert measure_mock.call_count == 2
+    assert measure_mock.call_args_list[0].args[5] == 924
+    assert measure_mock.call_args_list[1].args[0] is pre_extra_frame
+    assert measure_mock.call_args_list[1].args[5] == 310
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert scroll_after[-1]["measured_displacement"] == 276
+    assert scroll_after[-1]["tail_measurement"]["valid"] is True
+    assert scroll_after[-1]["tail_measurement"]["displacement"] == 178
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["actual_drag"] == 924
+    assert skip_event["extra_drag"] == 310
+    assert skip_event["raw_drag"] == 614
+    assert skip_event["measurement"]["valid"] is True
+    assert skip_event["measurement"]["displacement"] == 276
+    assert skip_event["measurement_conflict"] is True
+    assert skip_event["measured_displacement"] == 742
+    assert skip_event["scrolled_rows"] == 5
+    assert skip_event["skip_rows"] == 0
+    assert skip_event["start_row"] == 0
+    assert skip_event["calculation"] == "measured_tail"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["tail_measurement"]["displacement"] == 178
+    assert skip_event["tail_estimate"] == {
+        "previous_offset": 4,
+        "current_offset": 37,
+        "raw_drag": 614,
+        "pre_extra_displacement": 564,
+        "tail_displacement": 178,
+        "total_displacement": 742,
+    }
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 0
+
+
+def test_last_page_skip_rows_keeps_full_measurement_when_tail_agrees(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整帧 410px 与额外段补测 411px 只差 1px 且同为 3 行时，仍采用整帧实测。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[54, 108])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    pre_extra_frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = pre_extra_frame
+        engine._last_scroll_extra_drag = 155
+        return 513, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    measure_mock = MagicMock(
+        side_effect=[
+            _scroll_measurement_stub(valid=True, displacement=410),
+            _scroll_measurement_stub(valid=True, displacement=103),
+        ]
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    assert measure_mock.call_count == 2
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["raw_drag"] == 358
+    assert skip_event["measurement_conflict"] is False
+    assert skip_event["measured_displacement"] == 410
+    assert skip_event["scrolled_rows"] == 3
+    assert skip_event["skip_rows"] == 2
+    assert skip_event["start_row"] == 2
+    assert skip_event["calculation"] == "measured"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["tail_measurement"]["displacement"] == 103
+    assert skip_event["tail_estimate"] is None
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 2
 
 
 def test_last_page_skip_rows_falls_back_when_tail_measurement_invalid(
@@ -2668,6 +2855,7 @@ def test_last_page_skip_rows_falls_back_when_tail_measurement_invalid(
     assert skip_event["calculation"] == "command_fallback"
     assert skip_event["fallback"] is True
     assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement_conflict"] is False
     assert skip_event["tail_measurement"]["valid"] is False
     assert skip_event["tail_estimate"] is None
     assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 1

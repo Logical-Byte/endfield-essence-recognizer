@@ -56,6 +56,8 @@ from endfield_essence_recognizer.core.scanner.page_occupancy import (
     occupancy_debug_payload,
 )
 from endfield_essence_recognizer.core.scanner.scroll_measurement import (
+    CLUSTER_TOLERANCE_RATIO,
+    MIN_CLUSTER_TOLERANCE,
     ScrollDisplacement,
     measure_scroll_displacement,
 )
@@ -190,13 +192,14 @@ def _estimate_displacement_from_tail(
     tail_displacement: int,
     row_height: int,
 ) -> tuple[int, int] | None:
-    """整页翻出导致整帧配准失败时，用额外滚动段实测拼出末页总净位移。
+    """整帧配准失败或与额外段行数冲突时，用额外滚动段实测拼出末页总净位移。
 
     末页拖动分两段：原始渐进拖动（指令 ``raw_drag``）与触底后的额外滚动
     （指令 ``extra_drag``）。当两页内容几乎没有重叠时，``before → after``
-    整帧配准会失败；但“额外滚动开始前 → 稳定后”这一对帧仍有足够的重叠行，
-    可以测得额外段位移 ``tail_displacement``。原始段结束时的画面位移记为
-    ``pre_extra``，整页位移为 ``pre_extra + tail_displacement``。
+    整帧配准可能失败，也可能在重复卡片行上匹配到差整行的伪位移；但
+    “额外滚动开始前 → 稳定后”这一对帧仍有足够的重叠行，可以测得额外段位移
+    ``tail_displacement``。原始段结束时的画面位移记为 ``pre_extra``，
+    整页位移为 ``pre_extra + tail_displacement``。
 
     页首网格偏移给出同余关系（内容每上移一行，偏移在模 ``row_height`` 下
     反向变化）::
@@ -834,7 +837,7 @@ class ScannerEngine:
         self._page_grid_offsets: dict[int, int] = {}
         # 上一次翻页（末页）的实测净位移；供下一次循环的末页跳行使用
         self._last_scroll_measurement: ScrollDisplacement | None = None
-        # 上一次翻页的额外滚动段实测净位移；整帧因两页无重叠而测不到位移时，
+        # 上一次翻页的额外滚动段实测净位移；整帧配准失败或与额外段行数冲突时，
         # 用“原始段 + 额外段”拼出末页总位移
         self._last_scroll_tail_measurement: ScrollDisplacement | None = None
         # 额外滚动开始前的画面；仅在末页拖动期间保留，供额外段实测使用
@@ -2535,9 +2538,10 @@ class DraggableScannerEngine(ScannerEngine):
             )
 
             if scroll_last_page and page_count > 1:
-                # 最后一页：优先用翻页前后帧测得的净位移；整帧因两页无重叠而
-                # 测不到时，用额外滚动段实测 + 页偏移同余关系补全；都不可用
-                # 时才回退指令距离
+                # 最后一页：整帧实测与额外滚动段补测同时校验。两页无重叠时整帧
+                # 可能测不到，也可能在卡片行高度周期下匹配到差整行的伪位移；
+                # 整帧无效或与补测给出的滚动行数冲突时采用补测，都不可用才回退
+                # 指令距离。
                 row_height = (
                     icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
                 )
@@ -2552,47 +2556,82 @@ class DraggableScannerEngine(ScannerEngine):
                     progressive_drag_distance
                     - (extra_drag if extra_drag is not None else 0),
                 )
+
+                # 先算额外段补测候选：整帧无效或行数冲突时采用，否则仅用于校验。
+                tail_estimate_candidate: dict[str, int] | None = None
+                previous_offset = self._page_grid_offsets.get(page_count - 1)
+                previous_source = self._page_grid_sources.get(page_count - 1)
+                if (
+                    row_height > 0
+                    and tail_measurement is not None
+                    and tail_measurement.valid
+                    and tail_measurement.displacement is not None
+                    and previous_offset is not None
+                    and previous_source in ("dark_bands", "measured_shift")
+                    and grid_calibration.source in ("dark_bands", "measured_shift")
+                ):
+                    estimate = _estimate_displacement_from_tail(
+                        previous_offset,
+                        grid_row_offset,
+                        raw_drag,
+                        tail_measurement.displacement,
+                        row_height,
+                    )
+                    if estimate is not None:
+                        pre_extra, total_displacement = estimate
+                        tail_estimate_candidate = {
+                            "previous_offset": previous_offset,
+                            "current_offset": grid_row_offset,
+                            "raw_drag": raw_drag,
+                            "pre_extra_displacement": pre_extra,
+                            "tail_displacement": tail_measurement.displacement,
+                            "total_displacement": total_displacement,
+                        }
+
                 measured_displacement: int | None = full_displacement
                 tail_estimate: dict[str, int] | None = None
                 fallback_reason: str | None = None
+                measurement_conflict = False
                 if full_displacement is not None:
-                    calculation = "measured"
+                    # 整帧与补测给出的滚动行数不一致时优先采用补测值；两者只差
+                    # 1~2px 的取整误差不视为冲突，避免恰好落在行高整数倍附近时误判。
+                    row_count_conflict = False
+                    if tail_estimate_candidate is not None:
+                        agreement_tolerance = max(
+                            MIN_CLUSTER_TOLERANCE,
+                            round(CLUSTER_TOLERANCE_RATIO * row_height),
+                        )
+                        row_count_conflict = abs(
+                            full_displacement
+                            - tail_estimate_candidate["total_displacement"]
+                        ) > agreement_tolerance and math.ceil(
+                            full_displacement / row_height
+                        ) != math.ceil(
+                            tail_estimate_candidate["total_displacement"] / row_height
+                        )
+                    if row_count_conflict and tail_estimate_candidate is not None:
+                        measured_displacement = tail_estimate_candidate[
+                            "total_displacement"
+                        ]
+                        tail_estimate = tail_estimate_candidate
+                        calculation = "measured_tail"
+                        measurement_conflict = True
+                    else:
+                        calculation = "measured"
                 else:
                     fallback_reason = (
                         last_measurement.reason
                         if last_measurement is not None
                         else "measurement_not_available"
                     )
-                    calculation = "command_fallback"
-                    previous_offset = self._page_grid_offsets.get(page_count - 1)
-                    previous_source = self._page_grid_sources.get(page_count - 1)
-                    if (
-                        tail_measurement is not None
-                        and tail_measurement.valid
-                        and tail_measurement.displacement is not None
-                        and previous_offset is not None
-                        and previous_source in ("dark_bands", "measured_shift")
-                        and grid_calibration.source in ("dark_bands", "measured_shift")
-                    ):
-                        estimate = _estimate_displacement_from_tail(
-                            previous_offset,
-                            grid_row_offset,
-                            raw_drag,
-                            tail_measurement.displacement,
-                            row_height,
-                        )
-                        if estimate is not None:
-                            pre_extra, total_displacement = estimate
-                            measured_displacement = total_displacement
-                            calculation = "measured_tail"
-                            tail_estimate = {
-                                "previous_offset": previous_offset,
-                                "current_offset": grid_row_offset,
-                                "raw_drag": raw_drag,
-                                "pre_extra_displacement": pre_extra,
-                                "tail_displacement": tail_measurement.displacement,
-                                "total_displacement": total_displacement,
-                            }
+                    if tail_estimate_candidate is not None:
+                        measured_displacement = tail_estimate_candidate[
+                            "total_displacement"
+                        ]
+                        tail_estimate = tail_estimate_candidate
+                        calculation = "measured_tail"
+                    else:
+                        calculation = "command_fallback"
                 skip_rows = self._calculate_skip_rows(
                     progressive_drag_distance,
                     row_height,
@@ -2602,12 +2641,29 @@ class DraggableScannerEngine(ScannerEngine):
                 )
                 scrolled_rows = max(0, total_rows - skip_rows)
                 start_row = max(0, min(skip_rows, total_rows - 1))
-                if full_displacement is not None:
+                if calculation == "measured":
                     logger.info(
                         "最后一页：实测净位移 {}px（滚动 {} 行），跳过前 {} 行已扫描基质"
                         "（指令距离 {}px，完整页 {:.0f}px）",
                         measured_displacement,
                         scrolled_rows,
+                        start_row,
+                        progressive_drag_distance,
+                        max_drag_distance,
+                    )
+                elif (
+                    measurement_conflict
+                    and full_displacement is not None
+                    and tail_estimate is not None
+                ):
+                    logger.info(
+                        "最后一页：整帧实测 {}px（{} 行）与额外段补测 {}px（{} 行）"
+                        "冲突，采用补测值，跳过前 {} 行已扫描基质"
+                        "（指令距离 {}px，完整页 {:.0f}px）",
+                        full_displacement,
+                        math.ceil(full_displacement / row_height),
+                        tail_estimate["total_displacement"],
+                        math.ceil(tail_estimate["total_displacement"] / row_height),
                         start_row,
                         progressive_drag_distance,
                         max_drag_distance,
@@ -2651,6 +2707,7 @@ class DraggableScannerEngine(ScannerEngine):
                         "calculation": calculation,
                         "fallback": calculation == "command_fallback",
                         "fallback_reason": fallback_reason,
+                        "measurement_conflict": measurement_conflict,
                         "measurement": (
                             last_measurement.to_debug_dict()
                             if last_measurement is not None
@@ -2897,9 +2954,11 @@ class DraggableScannerEngine(ScannerEngine):
                 elif row_height > 0:
                     logger.info("翻页净位移缺少前/后帧，尝试用额外滚动段实测补全")
 
-                # 整页翻出时前后两页几乎没有重叠，整帧配准必然失败；但额外滚动
-                # 段前后仍有重叠行，可单独实测这段位移。总位移由“原始段 + 额外段”
-                # 拼出，原始段位移由页偏移同余关系确定（见 _estimate_displacement_from_tail）。
+                # 额外滚动段前后仍有重叠行，可单独实测这段位移：整页翻出时整帧
+                # 配准可能失败，也可能在卡片行高度周期下匹配到差整行的伪位移，
+                # 因此末页总是同时测额外段，供跳行前补测与行数校验。
+                # 总位移由“原始段 + 额外段”拼出，原始段位移由页偏移同余关系确定
+                # （见 _estimate_displacement_from_tail）。
                 full_valid = (
                     self._last_scroll_measurement is not None
                     and self._last_scroll_measurement.valid
@@ -2907,8 +2966,7 @@ class DraggableScannerEngine(ScannerEngine):
                 pre_extra_frame = self._last_scroll_pre_extra_frame
                 extra_drag = self._last_scroll_extra_drag
                 if (
-                    not full_valid
-                    and row_height > 0
+                    row_height > 0
                     and pre_extra_frame is not None
                     and after_scroll_frame is not None
                     and extra_drag
@@ -2929,6 +2987,11 @@ class DraggableScannerEngine(ScannerEngine):
                             tail_measurement.support,
                             tail_measurement.peak_score,
                             extra_drag,
+                        )
+                    elif full_valid:
+                        logger.info(
+                            "额外滚动段净位移测量不可用（{}）；末页跳行将校验后使用整帧实测结果",
+                            tail_measurement.reason,
                         )
                     else:
                         logger.info(
