@@ -50,6 +50,11 @@ from endfield_essence_recognizer.core.scanner.models import (
     EssenceQuality,
     EvaluationResult,
 )
+from endfield_essence_recognizer.core.scanner.page_occupancy import (
+    PageOccupancy,
+    detect_page_occupancy,
+    occupancy_debug_payload,
+)
 from endfield_essence_recognizer.core.window.adapter import InMemoryImageSource
 from endfield_essence_recognizer.game_data.models.v2 import StatType, WeaponId
 from endfield_essence_recognizer.schemas.user_setting import (
@@ -1497,6 +1502,74 @@ class ScannerEngine:
             )
         return calibration
 
+    def _inspect_page_occupancy(
+        self,
+        page: int,
+        icon_x_list: list[int],
+        effective_y_list: list[int],
+        row_height: int,
+        grid_row_offset: int,
+        *,
+        trigger: str = "page_start",
+    ) -> PageOccupancy:
+        """截图并检测当前页的卡片占用，发出 ``page_occupancy`` 调试事件。
+
+        使用本页有效网格坐标；检测失败或低置信时模块自身返回保守的全占用
+        结果，引擎按“不截断空位”处理，避免漏掉真实卡片。
+
+        Args:
+            page: 1 起算的页号。
+            icon_x_list: 有效网格列坐标。
+            effective_y_list: 有效网格行坐标（已叠加校准偏移）。
+            row_height: 行高；不足两行时传 0，占用检测会返回不可用并回退全点。
+            grid_row_offset: 本页有效网格 Y 偏移，写入调试事件。
+            trigger: 触发原因（``page_start`` / ``overscroll_correction``）。
+
+        Returns:
+            占用检测结果；无论成功与否都会返回可安全回退的 ``PageOccupancy``。
+        """
+        frame: object | None = None
+        try:
+            frame = self._image_source.screenshot()
+        except Exception as exc:
+            logger.warning("页面占用检测截图失败，本页将按全部格子扫描: {}", exc)
+            occupancy = detect_page_occupancy(
+                np.empty((0, 0, 3), dtype=np.uint8),
+                icon_x_list,
+                effective_y_list,
+                row_height,
+            )
+        else:
+            occupancy = detect_page_occupancy(
+                frame, icon_x_list, effective_y_list, row_height
+            )
+
+        if occupancy.available and occupancy.end_of_list:
+            first = occupancy.first_empty
+            first_text = f"R{first[0] + 1}C{first[1] + 1}" if first else "未知"
+            logger.info(
+                "第 {} 页检测到末尾空位（首个空位 {}），仅扫描前 {} 行共 {} 格；"
+                "本页即列表末尾，不再翻页。",
+                page,
+                first_text,
+                occupancy.content_rows,
+                len(occupancy.occupied_cells),
+            )
+        elif not occupancy.available:
+            logger.debug(
+                "第 {} 页卡片占用检测不可用（{}），保守按全部格子扫描。",
+                page,
+                occupancy.reason,
+            )
+        for warning in occupancy.warnings:
+            logger.warning("第 {} 页卡片占用异常：{}", page, warning)
+
+        payload = occupancy_debug_payload(page, occupancy)
+        payload["grid_row_offset"] = grid_row_offset
+        payload["trigger"] = trigger
+        self._debug_emit("page_occupancy", payload, frame)
+        return occupancy
+
     def _detect_grid_row_offset(
         self,
         icon_x_list: list[int],
@@ -1797,6 +1870,21 @@ class ScannerEngine:
         )
         grid_row_offset = grid_calibration.offset
         effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
+        row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
+
+        # 单页模式也先判断末尾空位，避免点击空白格；低置信时按全部占用回退。
+        page_occupancy = self._inspect_page_occupancy(
+            1,
+            icon_x_list,
+            effective_y_list,
+            row_height,
+            grid_row_offset,
+        )
+        occupied_cells = (
+            page_occupancy.occupied_cells
+            if page_occupancy.available and page_occupancy.end_of_list
+            else None
+        )
 
         # 扫描前检测已锁定基质（开关关闭时为空集）
         skipped_cells = detect_skipped_cells(
@@ -1814,6 +1902,8 @@ class ScannerEngine:
             skipped_cells,
             single_page=True,
             grid_row_offset=grid_row_offset,
+            end_of_list=page_occupancy.end_of_list,
+            occupied_count=len(page_occupancy.occupied_cells),
         )
 
         # 是否自然完成（未被打断）；冗余清理按此区分触发模式
@@ -1829,6 +1919,10 @@ class ScannerEngine:
             if stop_event.is_set():
                 logger.info("基质扫描被中断。")
                 break
+
+            if occupied_cells is not None and (i, j) not in occupied_cells:
+                # 末尾空位：不点击、不识别、不计数；行优先前缀之后均为空位。
+                continue
 
             marker_label = skipped_cells.get((i, j))
             if marker_label is not None:
@@ -2110,6 +2204,7 @@ class DraggableScannerEngine(ScannerEngine):
             self._cleanup_page_index = page_count
             if page_count > 1:
                 self._cleanup_flipped_pages = True
+            scroll_last_page = is_last_page
 
             # 翻页/行对齐完成后，以当前页暗带重新校准有效网格 Y；首屏也校准，
             # 因为初始滚动位置同样可能让整页相对配置网格偏移。
@@ -2122,6 +2217,22 @@ class DraggableScannerEngine(ScannerEngine):
             )
             grid_row_offset = grid_calibration.offset
             effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
+            row_height = icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
+
+            # 页面内容稳定后判断卡片占用；末尾空位不点击，并视为列表末尾。
+            page_occupancy = self._inspect_page_occupancy(
+                page_count,
+                icon_x_list,
+                effective_y_list,
+                row_height,
+                grid_row_offset,
+            )
+            occupied_cells = (
+                page_occupancy.occupied_cells
+                if page_occupancy.available and page_occupancy.end_of_list
+                else None
+            )
+            page_is_last = scroll_last_page or page_occupancy.end_of_list
 
             # 本页开始扫描前检测已锁定基质（翻页拖动已完成，页面内容已稳定）
             skipped_cells = detect_skipped_cells(
@@ -2137,11 +2248,13 @@ class DraggableScannerEngine(ScannerEngine):
             self._debug_page_start(
                 page_count,
                 skipped_cells,
-                is_last_page=is_last_page,
+                is_last_page=page_is_last,
                 grid_row_offset=grid_row_offset,
+                end_of_list=page_occupancy.end_of_list,
+                occupied_count=len(page_occupancy.occupied_cells),
             )
 
-            if is_last_page and page_count > 1:
+            if scroll_last_page and page_count > 1:
                 # 最后一页：根据渐进滚动距离计算需要跳过的行数
                 row_height = (
                     icon_y_list[1] - icon_y_list[0] if len(icon_y_list) > 1 else 0
@@ -2172,6 +2285,7 @@ class DraggableScannerEngine(ScannerEngine):
                     effective_y_list,
                     start_row_index=start_row,
                     skipped_cells=skipped_cells,
+                    occupied_cells=occupied_cells,
                 )
             elif page_count > 1:
                 # 非首页：先扫描第一行（含操作），检测是否全部重复。
@@ -2186,6 +2300,7 @@ class DraggableScannerEngine(ScannerEngine):
                     icon_x_list,
                     effective_y_list,
                     skipped_cells,
+                    occupied_cells=occupied_cells,
                 )
                 self._debug_emit(
                     "first_row_check",
@@ -2226,6 +2341,20 @@ class DraggableScannerEngine(ScannerEngine):
                     )
                     grid_row_offset = grid_calibration.offset
                     effective_y_list = _shift_icon_y_list(icon_y_list, grid_row_offset)
+                    page_occupancy = self._inspect_page_occupancy(
+                        page_count,
+                        icon_x_list,
+                        effective_y_list,
+                        row_height,
+                        grid_row_offset,
+                        trigger="overscroll_correction",
+                    )
+                    occupied_cells = (
+                        page_occupancy.occupied_cells
+                        if page_occupancy.available and page_occupancy.end_of_list
+                        else None
+                    )
+                    page_is_last = scroll_last_page or page_occupancy.end_of_list
                     # 微调改变了页面内容位置，锁定角标随之移动，必须重新检测
                     skipped_cells = detect_skipped_cells(
                         self._image_source,
@@ -2247,6 +2376,8 @@ class DraggableScannerEngine(ScannerEngine):
                             ],
                             "reason": "overscroll_correction",
                             "grid_row_offset": grid_row_offset,
+                            "end_of_list": page_occupancy.end_of_list,
+                            "occupied_count": len(page_occupancy.occupied_cells),
                         },
                         self._debug_capture_frame(),
                     )
@@ -2257,6 +2388,7 @@ class DraggableScannerEngine(ScannerEngine):
                         icon_x_list,
                         effective_y_list,
                         skipped_cells,
+                        occupied_cells=occupied_cells,
                     )
                 elif all_dup:
                     logger.debug(
@@ -2270,6 +2402,7 @@ class DraggableScannerEngine(ScannerEngine):
                     effective_y_list,
                     start_row_index=1,
                     skipped_cells=skipped_cells,
+                    occupied_cells=occupied_cells,
                 )
             else:
                 # 首页：从第一行开始扫描
@@ -2280,11 +2413,15 @@ class DraggableScannerEngine(ScannerEngine):
                     effective_y_list,
                     start_row_index=0,
                     skipped_cells=skipped_cells,
+                    occupied_cells=occupied_cells,
                 )
 
             # 如果已经扫描完最后一页，停止扫描
-            if is_last_page:
-                logger.info("已扫描完最后一页，基质扫描完成。")
+            if page_is_last:
+                if scroll_last_page:
+                    logger.info("已扫描完最后一页，基质扫描完成。")
+                else:
+                    logger.info("检测到末尾空位，本页即列表末尾，基质扫描完成。")
                 scan_completed_naturally = True
                 break
 
@@ -2412,6 +2549,8 @@ class DraggableScannerEngine(ScannerEngine):
         icon_y_list: list[int],
         start_row_index: int = 0,
         skipped_cells: dict[tuple[int, int], SkipMarkerLabel] | None = None,
+        *,
+        occupied_cells: frozenset[tuple[int, int]] | set[tuple[int, int]] | None = None,
     ) -> None:
         """
         扫描当前页的所有基质。
@@ -2421,6 +2560,9 @@ class DraggableScannerEngine(ScannerEngine):
             skipped_cells: 本页要跳过的格子及其标记类型
                 （0 起算的 ``(row, col)`` -> ``SkipMarkerLabel``），
                 这些格子直接跳过点击与识别。
+            occupied_cells: 本页按卡片占用检测得到的可点击格集合；为 ``None``
+                时不做空位过滤（低置信回退）。集合是行优先前缀，遇到集合外的
+                格子即停止该行剩余格与后续行。
         """
         skipped_cells = skipped_cells or {}
         page = getattr(self, "_cleanup_page_index", 1)
@@ -2437,6 +2579,10 @@ class DraggableScannerEngine(ScannerEngine):
                 if stop_event.is_set():
                     logger.info("基质扫描被中断。")
                     return
+
+                if occupied_cells is not None and (i, j) not in occupied_cells:
+                    # 行优先前缀之后均为末尾空位，本行剩余格与后续行都不点击。
+                    break
 
                 marker_label = skipped_cells.get((i, j))
                 if marker_label is not None:
@@ -3014,6 +3160,8 @@ class DraggableScannerEngine(ScannerEngine):
         icon_x_list: list[int],
         icon_y_list: list[int],
         skipped_cells: dict[tuple[int, int], SkipMarkerLabel] | None = None,
+        *,
+        occupied_cells: frozenset[tuple[int, int]] | set[tuple[int, int]] | None = None,
     ) -> bool:
         """
         扫描指定的单行基质（含识别、评估、操作），并返回是否全部是已扫描过的基质。
@@ -3027,6 +3175,7 @@ class DraggableScannerEngine(ScannerEngine):
             skipped_cells: 本页要跳过的格子及其标记类型
                 （0 起算的 ``(row, col)`` -> ``SkipMarkerLabel``）。
                 被跳过的格子不参与"是否全部重复"的判定。
+            occupied_cells: 本页可点击格集合；为 ``None`` 时不做空位过滤。
 
         Returns:
             True 如果该行所有可识别基质都是已扫描过的（全部重复），False 否则
@@ -3046,6 +3195,9 @@ class DraggableScannerEngine(ScannerEngine):
             if stop_event.is_set():
                 logger.info("基质扫描被中断。")
                 return False
+
+            if occupied_cells is not None and (row_index, j) not in occupied_cells:
+                break
 
             marker_label = skipped_cells.get((row_index, j))
             if marker_label is not None:

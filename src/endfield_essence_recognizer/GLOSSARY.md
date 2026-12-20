@@ -400,12 +400,14 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先按暗带校准本页有效网格 Y（见 6.4），再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先按暗带校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
-- 自动翻页引擎的每页处理（每页开始前先用暗带校准有效网格 Y，见 6.4）：
+- **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
+- 自动翻页引擎的每页处理（每页开始前先用暗带校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
   - **第 1 页**：`_scan_current_page(start_row_index=0)`；
   - **非首页、非末页**：先 `_scan_single_row(0)`（同时用于过冲检测），再扫描第 2 行起（索引 1）；
-  - **最后一页**（`is_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
+  - **滚动判定到的最后一页**（`scroll_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
+  - **占用检测到的末尾空位**：即使滚动条尚未判到底，本页也按列表末尾结束（首页同样适用）；只扫描占用前缀。
   - 若 `stop_event` 在扫描中被置位（用户停止或 `STOP` 设置），循环中断；`max_pages` 到顶也会停止。
 - 基础循环的收尾汇总与自动循环类似：总数、无瑕/高纯数量、宝藏/养成材料按无瑕/高纯的分布、角标跳过数；自动循环还包含翻页/清理日志。
 
@@ -554,12 +556,13 @@
 15. **`DEPRECATE_IF_MISSING_STATS` 的“缺少词条”只看三种语义类型的 stat 是否存在，不看等级是否识别。** 一次属性/类型漏识别可能触发弃用；风险较高的开关，默认 `trash_action` 是 `UNLOCK`，并不会自动弃用。
 16. **`HIGH_LEVEL_ONLY` 不做武器/自定义匹配，命中后没有 `matched_weapon_ids`。** 不要把它和 `PROCESS` 一样理解；它的 TREASURE 通常没有武器归属；日志里“不匹配任何已实装武器”是误导性文案。开启独立设置时它甚至不要求全局 `high_level_treasure_enabled`。`PROCESS` 则始终使用全局高等级设置，`non_five_star_separate_high_level_settings` 对 `PROCESS` 不生效。
 17. **“三项相加”相关的三个 SUM 不是同一个东西。** `TreasureMatchMode.SUM` 是匹配模式；`SumMode`（`level`/`weighted`/`grease`）是折算方式；`KeepBestMode.SUM` 是留大弃小的比较方式。`TreasureMatchMode.SUM` 必须配合 `*_sum_mode` 与对应阈值；`KeepBestMode.SUM` 只用于 `same_type_keep_best_mode`。自定义宝藏的 `treasure_essence_match_mode` 并未实现求和，设成 `sum` 时按 `all(matches)` 处理（不要求三槽都配置），不等价于 `TreasureMatchMode.ALL` 或求和（前端目前固定 `all`）。
-18. **翻页/对齐不是“固定 45 格”的静态布局。** 生产用 `DynamicResolutionProfile`；1080p 是 9×5，2560×1080 是 13×5，1920×1200 是 9×6。`Resolution1080p` 是基准/测试 profile，不是运行时网格来源；它与动态 profile 在 1920×1080 下当前并不完全一致（见第 9.1/9.2 节）。`is_last_page` 是“下一轮是最后一页”，不是“当前页扫完”。
+18. **翻页/对齐不是“固定 45 格”的静态布局。** 生产用 `DynamicResolutionProfile`；1080p 是 9×5，2560×1080 是 13×5，1920×1200 是 9×6。`Resolution1080p` 是基准/测试 profile，不是运行时网格来源；它与动态 profile 在 1920×1080 下当前并不完全一致（见第 9.1/9.2 节）。`is_last_page` 在翻页阶段是“下一轮是最后一页”，不是“当前页扫完”；到 `page_start` 时还包含“占用检测发现末尾空位”。
 19. **过冲校正不是完整回滚。** 只回滚 `_cleanup_records`；首行首遍的计数、认领、点击动作保留。首行重复用“稀有度+属性+等级”指纹，同属性同等级的不同实体不可区分；被角标跳过或 `MAYBE` 的格子不参与判定。
 20. **冗余清理有严格前提，且不等于“同级重复都清”。** 必须 `by_weapon` + 上限开启 + 实验开关开启；只处理本次扫描的宝藏记录；只有被 `UPGRADE` 释放的旧持有者会成为冗余；精确同等级通常不会。前端“相同/更好”的描述与代码有偏差（见第 9.2 节）。清理回访使用 `redundant_action`，不复用 `treasure_action`/`trash_action`。
 21. **不要用旧引擎方法推断现行认领规则。** `ScannerEngine._assign_essence_to_weapon` 及其 `_skip_exact_level_counts` 只在旧单元测试中调用，扫描主流程用 `ClaimContext`；其中的“同等级跳过”不是现行 `equal_skips` 机制。`_get_display_essence_counts` 的组扫描计数也不是保留/落盘计数。
 22. **单次识别 ≠ 扫描。** `recognize_once` 不读角标跳过开关、不认领、不动作、不统计、不落盘；它仍会读面板状态并在 `MAYBE` 时直接返回（但不会输出分类日志）。不要把单次识别的日志当作一次完整扫描的“最终评估”。
 23. **`check_scene` 不能可靠检测“运行中缩放窗口”。** 它比较的是 `ScalingImageSource` 缓存的逻辑尺寸与 `profile.RESOLUTION`；同一轮创建后再调整窗口不会更新缓存，截图/点击仍按旧尺寸和旧 scale 处理。不要因为日志里写着“运行过程中窗口被调整了大小”就以为它会实时拦截；保持窗口尺寸不变即可。
+24. **末尾空位不是“分类 SKIP”，也不是“跳过行数”。** `page_occupancy` 只判断每格有没有卡片；空位不点击、不识别、不计数。占用检测不可用（整页无卡、占用不连续、截图失败等）时会保守按全网格点击，`available=False` 不等于“整页都没卡”。非连续占用也会回退全点，避免漏卡。
 
 ## 9. 核对出的矛盾、不清晰处与“待确认”
 
@@ -620,7 +623,8 @@
 | 动作判定与点击类型 | `core/scanner/action_logic.py::decide_actions`、`ActionType`、`ScannerAction` |
 | 配置字段/默认值/枚举/迁移 | `schemas/user_setting.py`（`Action`、`NonFiveStarBehavior`、`TreasureMatchMode`、`SameTypeGroupMode`、`KeepBestMode`、`SumMode`、`CleanupTriggerMode`、`UserSetting`） |
 | 宝藏基质配置结构 | `schemas/profile.py`（`TreasureMatrixEntry`、`ProfileData.treasure_matrix`、`CUSTOM_ID_PREFIX`） |
-| 单页扫描 / 自动翻页 / 跳过行数 / 过冲 / 行对齐 | `core/scanner/engine.py`（`ScannerEngine`、`DraggableScannerEngine`、`_execute_grid_scan`、`_scan_current_page`、`_scan_single_row`、`_progressive_drag`、`_calculate_skip_rows`、`_align_grid_rows_after_drag`、`_detect_grid_row_offset`、`_correct_overscroll`） |
+| 单页扫描 / 自动翻页 / 跳过行数 / 过冲 / 行对齐 / 网格校准 | `core/scanner/engine.py`（`ScannerEngine`、`DraggableScannerEngine`、`_execute_grid_scan`、`_scan_current_page`、`_scan_single_row`、`_progressive_drag`、`_calculate_skip_rows`、`_align_grid_rows_after_drag`、`_detect_grid_row_offset`、`_calibrate_page_grid`、`_inspect_page_occupancy`、`_correct_overscroll`） |
+| 卡片占用检测与末尾空位 | `core/scanner/page_occupancy.py`（`detect_page_occupancy`、`PageOccupancy`、`OccupancyCell`、`occupancy_debug_payload`）；调用方 `engine.py::_inspect_page_occupancy` / `_scan_current_page` |
 | 滚动条检测与回页首 | `core/scanner/engine.py::_check_scrollbar_at_bottom`、`_check_scrollbar_at_top`、`_scrollbar_check_roi`、`_reset_to_first_page` |
 | 冗余清理 | `core/scanner/engine.py::_init_cleanup_state`、`_maybe_run_cleanup`、`_run_cleanup`、`_visit_cleanup_records`、`_advance_to_page`、`_record_cleanup_claim`、`_release_cleanup_holder`、`_get_essence_hash` |
 | 统计口径 | `core/scanner/engine.py::_log_scan_summary`、`_get_display_essence_counts`；`core/scanner/claimer.py::ClaimContext.get_group_scanned_counts` |

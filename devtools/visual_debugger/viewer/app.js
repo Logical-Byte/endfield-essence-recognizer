@@ -65,6 +65,7 @@
     nextBtn: $("nextBtn"),
     toggleOverlay: $("toggleOverlay"),
     layerGrid: $("layerGrid"),
+    layerOccupancy: $("layerOccupancy"),
     layerMarker: $("layerMarker"),
     layerRecognition: $("layerRecognition"),
     layerLevel: $("layerLevel"),
@@ -93,6 +94,7 @@
     showOverlay: true,
     layers: {
       grid: true,
+      occupancy: true,
       marker: true,
       recognition: true,
       level: true,
@@ -545,6 +547,17 @@
     return latest;
   }
 
+  function getLatestPageOccupancy(page, uptoSeq) {
+    if (page === null || page === undefined) return null;
+    let latest = null;
+    for (const event of state.events) {
+      if (event.seq > uptoSeq) break;
+      if (event.page !== page) continue;
+      if (event.kind === "page_occupancy") latest = event;
+    }
+    return latest;
+  }
+
   // 当前事件对应的有效网格 Y 偏移：取该页最近一次校准/带偏移事件。
   // 旧 trace 没有这些字段时返回 0，保持按配置网格绘制。
   function getGridOffset(page, uptoSeq) {
@@ -677,9 +690,21 @@
       bits.push(`跳过 ${skipped} 格`);
       if (event.data?.is_last_page) bits.push("末页");
       if (event.data?.single_page) bits.push("单页");
+      if (event.data?.end_of_list) bits.push("末尾空位");
       if (typeof event.data?.grid_row_offset === "number") {
         bits.push(`网格 Y ${fmtSigned(event.data.grid_row_offset)}px`);
       }
+    }
+    if (event.kind === "page_occupancy") {
+      const total = Array.isArray(event.data?.cells)
+        ? event.data.cells.length
+        : 0;
+      bits.push(
+        `占用 ${event.data?.occupied_count ?? 0}/${total} 格${
+          event.data?.available === false ? "（回退全点）" : ""
+        }`
+      );
+      if (event.data?.end_of_list) bits.push("末尾空位");
     }
     if (event.kind === "grid_calibration") {
       const raw = event.data?.raw_offset;
@@ -1190,6 +1215,32 @@
       if (!recognition && !decision && kind !== "cell_click") {
         html += '<div class="muted">没有可解析的识别/判定记录。</div>';
       }
+    } else if (kind === "page_occupancy") {
+      html += sectionTitle("卡片占用检测");
+      html += kvText("页号", event.page, "page");
+      html += kvText("触发", data.trigger, "trigger");
+      html += kvRow("是否可用", yesNo(data.available), "available");
+      html += kvRow("检测到末尾空位", yesNo(data.end_of_list), "end_of_list");
+      html += kvText("占用格数", data.occupied_count, "occupied_count");
+      html += kvText("实际内容行数", data.content_rows, "content_rows");
+      html += kvRow(
+        "首个高置信空位",
+        fmtFirstEmpty(data.first_empty),
+        "first_empty"
+      );
+      html += kvText("结果原因", data.reason, "reason");
+      html += kvText("采集时有效网格 Y 偏移", data.grid_row_offset, "grid_row_offset");
+      if (Array.isArray(data.warnings) && data.warnings.length) {
+        html += `<div class="warn-box">${data.warnings
+          .map((warning) => escapeHtml(warning))
+          .join("<br>")}</div>`;
+      }
+      const cells = Array.isArray(data.cells) ? data.cells : [];
+      html +=
+        '<div class="muted" style="margin:6px 0">占用按每个有效网格中心的小 patch 亮度判定；某行第一个高置信空位之后视为末尾空位。低置信/异常时回退为全部格子，避免漏卡。</div>';
+      html += `<details class="nested-details" open><summary>全部 ${cells.length} 格占用明细</summary>${occupancyCellsTable(
+        cells
+      )}</details>`;
     } else if (kind === "grid_calibration") {
       html += sectionTitle("网格 Y 校准");
       html += kvText("页号", event.page, "page");
@@ -1228,13 +1279,19 @@
         if (data.single_page) {
           html += kvRow("单页模式", "是", "single_page");
         }
-        if (typeof data.grid_row_offset === "number") {
-          html += kvRow(
-            "有效网格 Y 偏移",
-            `${escapeHtml(fmtSigned(data.grid_row_offset))}px`,
-            "grid_row_offset"
-          );
-        }
+      }
+      if (typeof data.grid_row_offset === "number") {
+        html += kvRow(
+          "有效网格 Y 偏移",
+          `${escapeHtml(fmtSigned(data.grid_row_offset))}px`,
+          "grid_row_offset"
+        );
+      }
+      if (data.end_of_list !== undefined) {
+        html += kvRow("末尾空位", yesNo(data.end_of_list), "end_of_list");
+      }
+      if (data.occupied_count !== undefined) {
+        html += kvText("占用格数", data.occupied_count, "occupied_count");
       }
       if (data.reason) {
         html += kvText("原因", data.reason, "reason");
@@ -1416,6 +1473,58 @@
       )
       .join("");
     return `<table class="data-table"><thead><tr><th>行</th><th>列</th><th>标记</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function fmtFirstEmpty(value) {
+    if (Array.isArray(value) && value.length >= 2) {
+      return `R${Number(value[0]) + 1}C${Number(value[1]) + 1}`;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      Number.isInteger(value.row) &&
+      Number.isInteger(value.col)
+    ) {
+      return `R${value.row + 1}C${value.col + 1}`;
+    }
+    return "—";
+  }
+
+  function occupancyStateBadge(cell) {
+    const labels = {
+      occupied: "占用",
+      empty: "空位",
+      uncertain: "不确定",
+    };
+    const label = labels[cell.state] || cell.state || "未知";
+    const cls = cell.state === "occupied" ? "kind-lock" : "kind-skip";
+    const used = cell.used_as_occupied ? "（按占用）" : "";
+    return `<span class="badge ${cls}">${escapeHtml(label)}</span>${used}`;
+  }
+
+  function occupancyCellsTable(cells) {
+    if (!Array.isArray(cells) || !cells.length) {
+      return '<div class="muted">无</div>';
+    }
+    const rows = cells
+      .map(
+        (cell) =>
+          `<tr><td>R${Number(cell.row) + 1}C${Number(cell.col) + 1}</td>` +
+          `<td>${occupancyStateBadge(cell)}</td>` +
+          `<td>${escapeHtml(
+            typeof cell.white_ratio === "number"
+              ? cell.white_ratio.toFixed(3)
+              : "—"
+          )}</td>` +
+          `<td>${escapeHtml(
+            typeof cell.mean_brightness === "number"
+              ? cell.mean_brightness.toFixed(1)
+              : "—"
+          )}</td>` +
+          `<td>${cell.used_as_occupied ? "是" : "否"}</td></tr>`
+      )
+      .join("");
+    return `<table class="data-table"><thead><tr><th>行/列</th><th>观测</th><th>白占比</th><th>平均亮度</th><th>按占用</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 
   function markerCellsTable(cells) {
@@ -1888,6 +1997,9 @@
     if (state.layers.skip) {
       drawSkips(layout, page, selected.seq, gridOffset);
     }
+    if (state.layers.occupancy) {
+      drawPageOccupancy(layout, page, selected.seq, gridOffset);
+    }
     if (state.layers.recognition && recognition) {
       drawRecognition(recognition);
     }
@@ -1972,6 +2084,62 @@
         Math.max(15, geometry.y - geometry.h / 2 + 16),
         true
       );
+    }
+  }
+
+  function occupancyCellTooltip(cell, data) {
+    const stateLabel = {
+      occupied: "占用",
+      empty: "空位",
+      uncertain: "不确定",
+    }[cell.state] || cell.state;
+    const patch = roiToRect(cell.window);
+    return (
+      `<b>第 ${Number(cell.row) + 1} 行第 ${Number(cell.col) + 1} 列 · 卡片占用</b>` +
+      `<div class="tip-row">观测：${escapeHtml(stateLabel)} · 最终按占用：${
+        cell.used_as_occupied ? "是" : "否"
+      }</div>` +
+      `<div class="tip-row">白占比：${escapeHtml(
+        typeof cell.white_ratio === "number"
+          ? cell.white_ratio.toFixed(4)
+          : "—"
+      )} · 平均亮度：${escapeHtml(
+        typeof cell.mean_brightness === "number"
+          ? cell.mean_brightness.toFixed(1)
+          : "—"
+      )}</div>` +
+      `<div class="tip-row muted">采样 patch：${escapeHtml(
+        fmtRect(cell.window)
+      )}${patch ? "" : "（超出画面）"}</div>` +
+      `<div class="tip-row muted">判定：${escapeHtml(
+        data.reason ?? "—"
+      )}${data.end_of_list ? " · 已检测到末尾空位" : ""}</div>`
+    );
+  }
+
+  function drawPageOccupancy(layout, page, uptoSeq, gridOffset = 0) {
+    if (page === null || page === undefined) return;
+    const occupancy = getLatestPageOccupancy(page, uptoSeq);
+    if (!occupancy || !isScanStateCurrent(occupancy, uptoSeq)) return;
+    const cells = Array.isArray(occupancy.data?.cells)
+      ? occupancy.data.cells
+      : [];
+    for (const cell of cells) {
+      const geometry = cellGeometry(layout, cell.row, cell.col, gridOffset);
+      if (!geometry) continue;
+      const state = cell.state || "uncertain";
+      const element = svgEl("rect", {
+        x: geometry.x - geometry.w / 2,
+        y: geometry.y - geometry.h / 2,
+        width: geometry.w,
+        height: geometry.h,
+        rx: 6,
+        class: `occupancy-cell occupancy-${state}${
+          cell.used_as_occupied ? " occupancy-used" : ""
+        }`,
+      });
+      makeInteractive(element, occupancyCellTooltip(cell, occupancy.data || {}));
+      dom.overlay.appendChild(element);
     }
   }
 
@@ -2503,6 +2671,7 @@
     });
     const layerBindings = [
       ["layerGrid", "grid"],
+      ["layerOccupancy", "occupancy"],
       ["layerMarker", "marker"],
       ["layerRecognition", "recognition"],
       ["layerLevel", "level"],

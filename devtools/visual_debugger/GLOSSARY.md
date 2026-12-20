@@ -70,14 +70,17 @@
 | `scan_start` | 开始执行扫描 | `engine` | 无 |
 | `scan_end` | 扫描结束 | `engine`、`status`（`completed`/`interrupted`/`error`）、`error`（错误时） | 无 |
 | `grid_calibration` | 每页（或过冲校正后）用暗带校准有效网格 Y 偏移 | `page`、`trigger`（`page_start`/`overscroll_correction`）、`enabled`、`row_height`、`offset`（实际采用）、`raw_offset`（暗带原始值）、`source`（`dark_bands`/`config_fallback`/`config`）、`reason`（`applied`/`disabled_by_setting`/`detection_failed`/`offset_out_of_range`/`invalid_grid`）、`max_offset` | 无 |
+| `page_occupancy` | 每页（或过冲校正后）截整帧检测每格是否有卡片，推导末尾空位 | `page`、`trigger`、`grid_row_offset`、`available`、`end_of_list`、`reason`、`content_rows`、`first_empty`（`[row, col]` 或 `null`）、`warnings`、`occupied_count`、`cells`（每格 `row`/`col`/`center`/`window`/`white_ratio`/`mean_brightness`/`state`/`used_as_occupied`） | 有（检测使用的整页截图） |
 | `skip_marker_scan` | 一次整页角标检测（锁定/弃用）的逐格明细；发生在 `page_start` 之前，或过冲后重检时 | `page`、`reason`、`threshold`、`enabled_labels`、`usable_labels`、`marked_count`、`grid_row_offset`、`cells`（每格含 `row`/`col`/`center`/`window`/`lock_score`/`deprecated_score`/`skipped`/`label`）、`actual_marker_count`、`actual_markers`、`marker_grid_offset`（后三项仅新 trace 有） | 有（检测实际使用的整页截图） |
-| `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径）、`grid_row_offset`（有效网格 Y 偏移） | 有 |
-| `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason`、`grid_row_offset` | 有 |
+| `page_start` | 开始扫描一页（在跳过标记检测之后） | `page`、`skipped_cells`、`is_last_page`、`single_page`（仅无翻页路径）、`grid_row_offset`（有效网格 Y 偏移）、`end_of_list`、`occupied_count` | 有 |
+| `skip_markers_recheck` | 过冲修正改变页面后，重新检测卡片跳过标记 | `page`、`skipped_cells`、`reason`、`grid_row_offset`、`end_of_list`、`occupied_count` | 有 |
 | `first_row_check` | 翻页后扫描首行，判断是否全部重复 | `page`、`all_duplicate`、`overscroll_correction_enabled` | 无 |
 | `overscroll_correction` | 因首行全部重复而执行过冲微调 | `page`、`reason`、`row_height`、`adjust_distance` | 有（修正后补帧） |
 | `last_page_skip_rows` | 末页根据实际拖动距离计算要跳过前面几行 | `page`、`actual_drag`、`row_height`、`total_rows`、`skip_rows`、`start_row` | 无 |
 
-`page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
+`page_start.is_last_page` 表示**当前开始扫描的页就是最后一页**（滚动条判到底，或占用检测发现末尾空位）。`scroll_after.is_last_page` 表示该次翻页到达的**目标页是最后一页**；`scroll_end.is_last_page` 表示按本次翻页结果，**接下来要扫描的是最后一页**（具体语义由它所在的事件阶段决定）。
+
+`page_occupancy` 记录“每格有没有卡片”的检测过程：`state` 是对该格中心 patch 的原始观测（`occupied`/`empty`/`uncertain`），`used_as_occupied` 是应用行优先前缀与保守回退后的最终结果；引擎只点击 `used_as_occupied=true` 的格子。`available=false` 表示整页无占用或占用不连续，已回退为全网格占用；`end_of_list=true` 表示本页检测到末尾空位并会停止翻页。`first_empty` 是观测到的第一个高置信空位，即使回退为全点也会保留。
 
 `skip_marker_scan` 是调试专用的“检测过程”事件：正式流程仍以 `page_start.skipped_cells` / `skip_markers_recheck.skipped_cells` 为最终跳过结果。`skip_marker_scan.cells` 为 5 行 × 列数（当前 13 列）的**本页有效网格**逐格结果；有效网格 = 配置网格 + `grid_row_offset`（未校准时为 0），所以窗口坐标已包含校准偏移。
 
@@ -150,6 +153,7 @@
 | **有效帧 / 最近帧** | 当前事件自身没有 `frame` 时，查看器按规则回退：`cell_click` 优先找同格下一次识别帧；其余事件找最近的前一条带帧事件 |
 | **网格层** | 按 `meta.layout` 的 `essence_icon_x_list`/`essence_icon_y_list` 再加上当前事件所属页的有效 `grid_row_offset` 画卡片格子；悬停显示该格到当前事件为止的识别/判定摘要 |
 | **角标检测层** | 画最近一次 `skip_marker_scan` 每格的 43×41 搜索窗；命中格高亮；同时叠加整帧实测角标（绿框，网格外为虚线框）；悬停显示锁定/弃用分、阈值、是否跳过，以及实测角标分数、推断卡片中心、最近网格与偏移 |
+| **卡片占用层** | 画最近一次 `page_occupancy` 的每格占用：占用格绿色细框，高置信空位红色虚线框，不确定黄色虚线框；悬停显示观测状态、最终是否按占用、白占比、平均亮度与采样 patch |
 | **网格诊断条** | 事件标题下方；显示当前页最近一次 `grid_calibration` 的有效 Y 偏移、来源/回退原因；旧 trace 或尚未校准的翻页帧隐藏 |
 | **角标诊断条** | 事件标题下方；显示当前页有效网格偏移、实测角标数量、`marker_grid_offset` 残余偏移与错位警告；停在状态切换帧或旧 trace 时隐藏 |
 | **疑似未切换** | 连续两次点击的 `cell_decision.fingerprint` 相同（同一页、不同格）；对应 `recognition`/`cell_decision` 在时间线和详情里显示黄色警告。它只是启发式，不等于确认点到空位 |
@@ -158,10 +162,10 @@
 | **跳过标记层** | 画 `page_start`/`skip_markers_recheck` 中扫描前跳过的格子（已锁定/已弃用） |
 | **判定层** | 高亮当前选中事件对应的格子，并按 `cell_decision` 的判定结果着色；数据面板给出分类/认领/动作详情 |
 | **翻页/对齐层** | 画拖动箭头、滚动条检测点、期望间隙（蓝虚线）、实际暗带（橙实线）与修正箭头；`row_alignment` 会复用前一条 `gap_detection` 的线 |
-| **控制台/详情面板** | 右侧区域；显示识别/等级亮点表格、网格校准、角标检测分数、实测角标/残余偏移、判定字段与“疑似未切换”警告、翻页/对齐字段与完整原始 JSON |
+| **控制台/详情面板** | 右侧区域；显示识别/等级亮点表格、网格校准、卡片占用明细、角标检测分数、实测角标/残余偏移、判定字段与“疑似未切换”警告、翻页/对齐字段与完整原始 JSON |
 | **`?event=<seq>`** | 查看器 URL 参数；直接打开指定 `seq` 的事件，便于分享/复现 |
 
-在 `scroll_extra_row`、`scroll_after`、`overscroll_correction`、`row_alignment` 之后，画面已不再对应页首的角标/跳过检测状态；查看器会隐藏上一状态的角标检测层、跳过标记层和角标诊断条，避免把旧搜索窗套到已滚动的画面上。网格层仍按当前页已知的有效偏移绘制；`scroll_after` 的目标页此时尚未校准（下一个 `grid_calibration`/`page_start` 才给出），因此该过渡帧暂时按配置网格绘制；旧 trace 没有 `grid_row_offset` 时也是配置网格。
+在 `scroll_extra_row`、`scroll_after`、`overscroll_correction`、`row_alignment` 之后，画面已不再对应页首的角标/跳过/占用检测状态；查看器会隐藏上一状态的角标检测层、跳过标记层、卡片占用层和角标诊断条，避免把旧搜索窗套到已滚动的画面上。网格层仍按当前页已知的有效偏移绘制；`scroll_after` 的目标页此时尚未校准（下一个 `grid_calibration`/`page_start` 才给出），因此该过渡帧暂时按配置网格绘制；旧 trace 没有 `grid_row_offset` 时也是配置网格。
 
 ## 6. AI 容易误解的地方
 
@@ -186,6 +190,8 @@
 19. **以为实测角标也参与跳过**：不参与。正式跳过只看 `cells[].skipped` 与最终 `skipped_cells`；实测角标只供调试对照。
 20. **把“疑似未切换”当已确认的空位点击**：它只表示连续两次点击的判定指纹相同；也可能两张卡确实属性相同，需要结合画面和点击位置确认。
 21. **在 `scroll_extra_row` 之后仍期待旧角标层/跳过层**：这些帧上画面已滚动，查看器会隐藏上一状态的角标、跳过与诊断，只保留配置网格等仍有效的覆盖层。
+22. **把 `page_occupancy.available=false` 当成“整页没卡、什么都不点”**：这是保守回退，`occupied_cells` 为全网格、`used_as_occupied=true`，引擎会照常点击；真正的空位截断只发生在 `available=true` 且 `end_of_list=true` 时。
+23. **把占用层当识别结果**：`page_occupancy` 只看卡片亮白底板，不做任何基质识别/分类；占用格仍要点击后走识别流程，空位截断依据是行优先前缀，不是固定行数或坐标。
 
 ## 7. 代码入口
 
@@ -196,7 +202,8 @@
 | `serve.py` | 本地查看器 HTTP 服务（仅回环地址） |
 | `viewer/index.html`、`viewer/app.js`、`viewer/styles.css` | 离线查看器 |
 | `../../src/endfield_essence_recognizer/core/scanner/debug_trace.py` | 正式扫描侧的可选调试接收器协议（`ScannerDebugSink`） |
-| `../../src/endfield_essence_recognizer/core/scanner/engine.py` | 各调试事件的产生点；只在显式传入 `debug_sink` 时工作；实测角标→配置网格映射与偏移汇总也在调试分支 |
+| `../../src/endfield_essence_recognizer/core/scanner/engine.py` | 各调试事件的产生点；只在显式传入 `debug_sink` 时工作；网格校准、占用检测接线、实测角标→有效网格映射与偏移汇总也在调试分支 |
+| `../../src/endfield_essence_recognizer/core/scanner/page_occupancy.py` | 每页卡片占用检测（白底板占比/平均亮度 → 占用/空位/不确定）与行优先前缀截断/保守回退 |
 | `../../src/endfield_essence_recognizer/core/recognition/tasks/skip_marker.py` | 角标模板块、搜索窗定义 `marker_search_window`、逐格打分与整帧定位 `locate_markers` |
 | `../../src/endfield_essence_recognizer/core/recognition/tasks/attribute_level.py` | 等级亮点识别；调试模式下通过 `debug_out` 返回采样点/亮度明细 |
 

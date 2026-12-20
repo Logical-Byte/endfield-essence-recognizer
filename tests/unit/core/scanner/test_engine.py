@@ -1,4 +1,5 @@
 import threading
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -29,6 +30,7 @@ from endfield_essence_recognizer.core.scanner.engine import (
     ScannerEngine,
 )
 from endfield_essence_recognizer.core.scanner.models import (
+    EssenceData,
     EssenceQuality,
     EvaluationResult,
 )
@@ -400,8 +402,8 @@ def test_scanner_engine_screenshot_count(
     stop_event = threading.Event()
     engine.execute(stop_event)
 
-    # 1 call for check_scene + 1 call for recognize_essence
-    assert image_source.screenshot.call_count == 2
+    # check_scene + 每页卡片占用检测 + recognize_essence；单行网格无法校准暗带，不额外截图
+    assert image_source.screenshot.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -1823,3 +1825,298 @@ def test_draggable_engine_recalibrates_after_overscroll_correction(
     page2_remaining = scan_page.call_args_list[1]
     assert page2_remaining.kwargs["start_row_index"] == 1
     assert page2_remaining.args[3] == [205, 360, 515]
+
+
+def _occupancy_stub(
+    occupied: set[tuple[int, int]],
+    *,
+    end_of_list: bool,
+    available: bool = True,
+):
+    """构造只含引擎所需字段的占位结果，用于隔离页面循环逻辑。"""
+    from endfield_essence_recognizer.core.scanner.page_occupancy import PageOccupancy
+
+    return PageOccupancy(
+        available=available,
+        end_of_list=end_of_list,
+        cells=[],
+        occupied_cells=frozenset(occupied),
+        content_rows=1 if end_of_list else 5,
+        first_empty=(0, 2) if end_of_list else None,
+        reason="ok" if available else "no_cards_detected",
+        warnings=[],
+    )
+
+
+def test_inspect_page_occupancy_detects_trailing_empty_and_emits_event(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """整页占用检测应找出末尾空位，并把单元格与采样窗口写入调试事件。"""
+    icon_x_list = [100, 300, 500]
+    icon_y_list = [207, 407]
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    for col in range(2):
+        center_x = icon_x_list[col]
+        center_y = icon_y_list[0]
+        frame[center_y - 80 : center_y + 80, center_x - 80 : center_x + 80] = 240
+
+    class _FrameSource:
+        def get_client_size(self):
+            return 1920, 1080
+
+        def screenshot(self, relative_region=None):
+            if relative_region is None:
+                return frame.copy()
+            return frame[
+                relative_region.y0 : relative_region.y1,
+                relative_region.x0 : relative_region.x1,
+            ].copy()
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=_FrameSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    occupancy = engine._inspect_page_occupancy(
+        1,
+        icon_x_list,
+        icon_y_list,
+        row_height=200,
+        grid_row_offset=7,
+    )
+
+    assert occupancy.available is True
+    assert occupancy.end_of_list is True
+    assert occupancy.occupied_cells == frozenset({(0, 0), (0, 1)})
+    assert occupancy.content_rows == 1
+    assert occupancy.first_empty == (0, 2)
+
+    event = next(data for kind, data, _frame in sink.events if kind == "page_occupancy")
+    assert event["page"] == 1
+    assert event["trigger"] == "page_start"
+    assert event["grid_row_offset"] == 7
+    assert event["available"] is True
+    assert event["end_of_list"] is True
+    assert event["first_empty"] == [0, 2]
+    assert event["occupied_count"] == 2
+    assert event["content_rows"] == 1
+    assert [cell["state"] for cell in event["cells"][:4]] == [
+        "occupied",
+        "occupied",
+        "empty",
+        "empty",
+    ]
+    first_frame = next(
+        frame for kind, _data, frame in sink.events if kind == "page_occupancy"
+    )
+    assert first_frame is not None
+    assert first_frame.shape == (1080, 1920, 3)
+
+
+def test_base_engine_skips_cells_outside_occupied_prefix(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """单页扫描只点击占用前缀；末尾空位不点击、不识别。"""
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(return_value=_occupancy_stub({(0, 0), (0, 1)}, end_of_list=True)),
+    )
+    recognized: list[int] = []
+
+    def fake_recognize_essence(image_source, ctx, profile):
+        recognized.append(len(recognized))
+        return EssenceData(
+            stats=[None, None, None],
+            stat_types=[None, None, None],
+            levels=[None, None, None],
+            rarity=RarityLabel.OTHER,
+            abandon_label=AbandonStatusLabel.NOT_ABANDONED,
+            lock_label=LockStatusLabel.NOT_LOCKED,
+        )
+
+    monkeypatch.setattr(
+        scanner_engine_module, "recognize_essence", fake_recognize_essence
+    )
+
+    engine.execute(threading.Event())
+
+    assert engine._window_actions.click_calls == [(100, 200), (200, 200)]
+    assert len(recognized) == 2
+
+
+def test_draggable_engine_stops_after_occupancy_end_of_list(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """检测到末尾空位时本页即列表末尾，不再执行翻页拖动。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(return_value=_occupancy_stub({(0, 0), (0, 1)}, end_of_list=True)),
+    )
+    progressive_drag = MagicMock()
+    monkeypatch.setattr(engine, "_progressive_drag", progressive_drag)
+
+    engine.execute(threading.Event())
+
+    progressive_drag.assert_not_called()
+    page_start = next(
+        data for kind, data, _frame in sink.events if kind == "page_start"
+    )
+    assert page_start["is_last_page"] is True
+    assert page_start["end_of_list"] is True
+    assert page_start["occupied_count"] == 2
+    assert scan_page.call_args.kwargs["occupied_cells"] == frozenset({(0, 0), (0, 1)})
+
+
+def test_scan_current_page_skips_empty_tail_cells(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """传入占用前缀后，整页扫描在首个非占用格处停止本行与后续行。"""
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355]
+    window_actions = MockWindowActions()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    engine._scanned_essence_hashes = set()
+    engine._skipped_marker_counts = Counter()
+    engine._cleanup_active = False
+    engine._cleanup_page_index = 1
+    engine._total_essence_count = 0
+    engine._quality_rarity_counts = Counter()
+    from endfield_essence_recognizer.core.scanner.claimer import ClaimContext
+
+    engine._claim_context = ClaimContext(
+        [],
+        mock_user_setting_manager.get_user_setting(),
+        mock_scanner_context.static_game_data,
+    )
+
+    def fake_recognize_essence(image_source, ctx, profile):
+        return EssenceData(
+            stats=[None, None, None],
+            stat_types=[None, None, None],
+            levels=[None, None, None],
+            rarity=RarityLabel.OTHER,
+            abandon_label=AbandonStatusLabel.NOT_ABANDONED,
+            lock_label=LockStatusLabel.NOT_LOCKED,
+        )
+
+    monkeypatch.setattr(
+        scanner_engine_module, "recognize_essence", fake_recognize_essence
+    )
+
+    engine._scan_current_page(
+        threading.Event(),
+        mock_user_setting_manager.get_user_setting(),
+        [100, 200, 300],
+        [200, 355],
+        start_row_index=0,
+        occupied_cells={(0, 0), (0, 1)},
+    )
+
+    assert window_actions.click_calls == [(100, 200), (200, 200)]
+
+
+def test_occupancy_recomputed_after_overscroll_correction(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """过冲校正后应重新检测占用；新结果判定末尾空位时本页扫完即停。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = True
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    scan_row = MagicMock(side_effect=[True, False])
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[50, 20, 5])
+    )
+    occupancy_mock = MagicMock(
+        side_effect=[
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=False),
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=False),
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=True),
+        ]
+    )
+    monkeypatch.setattr(engine, "_inspect_page_occupancy", occupancy_mock)
+    progressive_drag = MagicMock(return_value=(800, False))
+    monkeypatch.setattr(engine, "_progressive_drag", progressive_drag)
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(engine, "_correct_overscroll", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    assert occupancy_mock.call_count == 3
+    assert (
+        occupancy_mock.call_args_list[-1].kwargs["trigger"] == "overscroll_correction"
+    )
+    progressive_drag.assert_called_once()
+    recheck = next(
+        data for kind, data, _frame in sink.events if kind == "skip_markers_recheck"
+    )
+    assert recheck["end_of_list"] is True
+    assert recheck["occupied_count"] == 2
+    page2_remaining = scan_page.call_args_list[1]
+    assert page2_remaining.kwargs["occupied_cells"] == frozenset({(0, 0), (0, 1)})
