@@ -323,7 +323,11 @@ class UserSetting(BaseModel):
     fix_grid_row_offset_after_page_flip: bool = True
     """是否启用翻页后网格行偏移修复（实验性质）"""
     fix_page_flip_overscroll: bool = False
-    """是否启用翻页滚动过量修正（实验性质）"""
+    """是否启用翻页滚动过量修正（实验性质）。
+
+    前端开关已移除，配置首次迁移到 v12 时强制关闭；字段保留供旧配置解析
+    与调试脚本显式开启。
+    """
     skip_locked_essence: bool = False
     """是否在扫描前识别卡片的锁定角标，跳过已锁定的基质（不点击、不识别）。"""
     skip_deprecated_essence: bool = False
@@ -552,7 +556,7 @@ class UserSetting(BaseModel):
     @staticmethod
     def _migrate_v11_to_v12(data: dict) -> None:
         """v11 → v12: 添加「仅」模式的严格判定开关、「三项相加」的折算方式
-        与提示音设置。
+        与提示音设置，并强制关闭已移除前端入口的翻页滚动过量修正开关。
 
         未发布前的同一次变更合并到同一个版本号：严格开关默认关闭（保持旧判定），
         相加方式默认按等级相加（保持旧行为），另两种折算的阈值给 +2/+2/+2 档默认值。
@@ -574,6 +578,8 @@ class UserSetting(BaseModel):
         data.setdefault("start_sound", "enable")
         data.setdefault("stop_sound", "disable")
         data.setdefault("complete_sound", "audio1")
+        # 该开关已无前端入口，旧配置即使保存过 True 也在首次迁移时关闭。
+        data["fix_page_flip_overscroll"] = False
 
     # 迁移函数映射表：版本号 -> 迁移函数
     # 使用 __func__ 提取底层函数，避免存储 staticmethod 对象（兼容性更好）

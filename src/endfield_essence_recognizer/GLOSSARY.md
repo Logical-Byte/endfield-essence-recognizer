@@ -441,7 +441,7 @@
 
 ### 6.5 过冲与“首行重复”
 
-`fix_page_flip_overscroll` 默认 `False`（实验性）。处理对象是**非首页、非末页**翻页后的第一行：
+`fix_page_flip_overscroll` 默认 `False`（实验性；前端开关已移除，迁移到 v12 时强制关闭，仅保留字段供旧配置解析与调试脚本显式开启）。处理对象是**非首页、非末页**翻页后的第一行：
 
 1. 在常规扫描前先调用 `_scan_single_row(0)`，它除了识别/分类/动作，还返回该行是否“全部是已扫描过的重复基质”。
 2. **首行重复**的判定：逐个非角标跳过的格子识别，跳过 `MAYBE_*`；把 `_get_essence_hash` 得到的指纹与本次扫描已见指纹集合 `_scanned_essence_hashes` 比较。指纹 = 稀有度 + 三个 stat + 三个等级。只有在本行**至少识别到一个**基质且全部指纹都已在集合中时，`all_dup=True`；被角标跳过的格子不计入，`MAYBE` 也不计入。
@@ -540,7 +540,7 @@
 | `redundant_action` | `deprecate` | 冗余基质的动作；经 `decide_actions(target_action=redundant_action)` 执行 |
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
 | `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；无实测锚点时失败或 >±50% 行高回退配置网格；末页用实测净位移锚定行对齐）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
-| `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本 |
+| `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本；前端开关已移除，迁移到 v12 时强制关闭 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |
 
