@@ -19,6 +19,7 @@ from endfield_essence_recognizer.services.changelog_service import (  # noqa: E4
 )
 from scripts.release import (  # noqa: E402
     ReleaseError,
+    check_release,
     ensure_version_increases,
     execute_release,
     normalize_version,
@@ -282,12 +283,53 @@ def _noop_uv_sync(_root: Path) -> None:
     """测试中跳过真实的 uv sync。"""
 
 
+def _fake_uv_sync(root: Path) -> None:
+    """模拟 uv sync 更新 uv.lock。"""
+    (root / "uv.lock").write_text("version = 1\n# synced\n", encoding="utf-8")
+
+
+def _write_release_metadata(root: Path) -> None:
+    """写入一组版本号与 CHANGELOG 匹配的发版元数据。"""
+    (root / "pyproject.toml").write_text(
+        update_pyproject_version(_PYPROJECT, "1.6.0"), encoding="utf-8"
+    )
+    (root / "CHANGELOG.md").write_text(_RELEASED_CHANGELOG, encoding="utf-8")
+
+
+def test_check_release_accepts_matching_metadata(tmp_path: Path) -> None:
+    _write_release_metadata(tmp_path)
+
+    check_release("v1.6.0", tmp_path)
+
+
+def test_check_release_rejects_version_mismatch(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(_RELEASED_CHANGELOG, encoding="utf-8")
+
+    with pytest.raises(ReleaseError, match="不一致"):
+        check_release("v1.6.0", tmp_path)
+
+
+def test_main_check_rejects_dry_run_combination() -> None:
+    assert release_module.main(["--check", "1.6.0", "--dry-run"]) == 1
+
+
+def test_main_check_runs_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(release_module, "check_release", calls.append)
+
+    assert release_module.main(["--check", "v1.6.0"]) == 0
+    assert calls == ["v1.6.0"]
+
+
 def test_execute_release_commits_tags_and_pushes(
     release_repo: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo, remote = release_repo
-    monkeypatch.setattr(release_module, "_run_uv_sync", _noop_uv_sync)
+    monkeypatch.setattr(release_module, "_run_uv_sync", _fake_uv_sync)
 
     execute_release("1.6.0", repo, today=_RELEASE_DATE)
 
@@ -306,7 +348,7 @@ def test_execute_release_commits_tags_and_pushes(
             repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"
         ).splitlines()
     )
-    assert {"pyproject.toml", "CHANGELOG.md"} <= changed_files
+    assert {"pyproject.toml", "uv.lock", "CHANGELOG.md"} <= changed_files
 
 
 def test_execute_release_dry_run_does_not_modify_repository(
@@ -366,6 +408,44 @@ def test_execute_release_rejects_existing_tag(
 
     with pytest.raises(ReleaseError, match="本地已存在 tag"):
         execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+
+def test_execute_release_rejects_remote_ahead(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    (repo / "uv.lock").write_text("ahead\n", encoding="utf-8")
+    _git(repo, "add", "uv.lock")
+    _git(repo, "commit", "-m", "ahead")
+    original_head = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(ReleaseError, match="远端不一致"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+
+
+def test_execute_release_rejects_remote_existing_tag(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    _git(repo, "tag", "v1.6.0")
+    _git(repo, "push", "origin", "v1.6.0")
+    _git(repo, "tag", "-d", "v1.6.0")
+
+    with pytest.raises(ReleaseError, match="远端已存在 tag"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
 
 
 def test_execute_release_checks_uv_before_writing(
