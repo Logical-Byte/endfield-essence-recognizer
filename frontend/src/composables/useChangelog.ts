@@ -21,9 +21,7 @@ let dialogRequestToken = 0
 
 const API_REQUEST_TIMEOUT_MS = 10_000
 
-async function fetchJsonWithTimeout(
-  url: string,
-): Promise<{ response: Response; data: unknown }> {
+async function fetchJsonWithTimeout(url: string): Promise<{ response: Response; data: unknown }> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS)
   try {
@@ -46,9 +44,7 @@ async function fetchChangelog(): Promise<boolean> {
       }
       const result = data as { entries?: unknown } | null
       const entries = result?.entries
-      changelogEntries.value = Array.isArray(entries)
-        ? (entries as ChangelogEntry[])
-        : []
+      changelogEntries.value = Array.isArray(entries) ? (entries as ChangelogEntry[]) : []
       changelogLoaded.value = true
       changelogError.value = null
       return true
