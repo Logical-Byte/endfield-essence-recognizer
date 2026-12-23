@@ -44,6 +44,12 @@ jobs:
         run: |
           uv sync --no-dev --group build
 
+      - name: Validate release version and changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          uv run --no-dev --group build python scripts/release.py --check "${{ github.ref_name }}"
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
