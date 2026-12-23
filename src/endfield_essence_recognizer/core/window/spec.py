@@ -31,6 +31,7 @@ class GameWindowSpec:
         title_match: 标题匹配方式。浏览器会改写页面标题，云游戏只能按包含匹配。
         class_name: 可选的窗口类名，用于排除标题相同但类型不同的窗口。
         content_kind: 截图和坐标映射使用的窗口内容区域。
+        title_excludes: 标题中不允许出现的子串；命中任一即排除该窗口。
     """
 
     title: str
@@ -38,6 +39,7 @@ class GameWindowSpec:
     title_match: WindowTitleMatch = WindowTitleMatch.EXACT
     class_name: str | None = None
     content_kind: WindowContentKind = WindowContentKind.CLIENT
+    title_excludes: tuple[str, ...] = ()
 
 
 NATIVE_GAME_WINDOW_SPEC = GameWindowSpec(
@@ -52,6 +54,7 @@ CLOUD_GAME_WINDOW_SPEC = GameWindowSpec(
     title_match=WindowTitleMatch.CONTAINS,
     class_name="Chrome_WidgetWin_1",
     content_kind=WindowContentKind.BROWSER_VIEWPORT,
+    title_excludes=("官方网站",),
 )
 """Chromium 浏览器中的云·终末地窗口。"""
 

@@ -27,7 +27,7 @@ CLOUD_SPEC = GameWindowSpec(
     title_match=WindowTitleMatch.CONTAINS,
     content_kind=WindowContentKind.BROWSER_VIEWPORT,
 )
-CLOUD_TITLE = "《云·终末地》官方网站 - Google Chrome"
+CLOUD_TITLE = "云·终末地 - Google Chrome"
 
 
 def make_window(title: str = TITLE) -> MagicMock:

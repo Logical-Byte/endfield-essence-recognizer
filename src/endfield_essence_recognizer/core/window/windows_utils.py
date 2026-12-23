@@ -56,6 +56,9 @@ def window_matches_spec(window: pygetwindow.Window, spec: GameWindowSpec) -> boo
     elif spec.title not in title:
         return False
 
+    if any(excluded in title for excluded in spec.title_excludes):
+        return False
+
     if spec.class_name is not None:
         try:
             hwnd = _get_window_hwnd(window)

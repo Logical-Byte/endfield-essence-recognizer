@@ -34,7 +34,7 @@ def test_window_matches_spec_title_and_class(monkeypatch):
     )
 
     native = _fake_window(1, "Endfield")
-    cloud = _fake_window(2, "《云·终末地》官方网站 - Google Chrome")
+    cloud = _fake_window(2, "云·终末地 - Google Chrome")
 
     assert windows_utils.window_matches_spec(native, NATIVE_GAME_WINDOW_SPEC)
     assert windows_utils.window_matches_spec(cloud, CLOUD_GAME_WINDOW_SPEC)
@@ -42,10 +42,14 @@ def test_window_matches_spec_title_and_class(monkeypatch):
         _fake_window(1, "Endfield - Extra"), NATIVE_GAME_WINDOW_SPEC
     )
     assert not windows_utils.window_matches_spec(native, CLOUD_GAME_WINDOW_SPEC)
+    assert not windows_utils.window_matches_spec(
+        _fake_window(3, "《云·终末地》官方网站 - Google Chrome"),
+        CLOUD_GAME_WINDOW_SPEC,
+    )
 
 
 def test_get_supported_window_prefers_topmost_window(monkeypatch):
-    cloud = _fake_window(2, "《云·终末地》官方网站 - Google Chrome")
+    cloud = _fake_window(2, "云·终末地 - Google Chrome")
     native = _fake_window(1, "Endfield")
     monkeypatch.setattr(
         windows_utils.pygetwindow,
@@ -69,7 +73,7 @@ def test_get_supported_window_prefers_topmost_window(monkeypatch):
 
 def test_get_supported_window_uses_native_when_it_is_topmost(monkeypatch):
     native = _fake_window(1, "Endfield")
-    cloud = _fake_window(2, "《云·终末地》官方网站 - Google Chrome")
+    cloud = _fake_window(2, "云·终末地 - Google Chrome")
     monkeypatch.setattr(
         windows_utils.pygetwindow,
         "getAllWindows",
@@ -122,7 +126,7 @@ def _patch_viewport_geometry(monkeypatch, client_rects, origins):
 
 
 def test_get_browser_viewport_uses_largest_render_widget(monkeypatch):
-    window = _fake_window(100, "《云·终末地》官方网站 - Google Chrome")
+    window = _fake_window(100, "云·终末地 - Google Chrome")
     _patch_viewport_geometry(
         monkeypatch,
         client_rects={
@@ -144,7 +148,7 @@ def test_get_browser_viewport_uses_largest_render_widget(monkeypatch):
 
 
 def test_get_browser_viewport_clamps_to_client_area(monkeypatch):
-    window = _fake_window(100, "《云·终末地》官方网站 - Google Chrome")
+    window = _fake_window(100, "云·终末地 - Google Chrome")
     # 让 201 比 200 大，确保选中的子窗口是 201，并测试视口左/上越界时的裁剪。
     _patch_viewport_geometry(
         monkeypatch,
@@ -167,7 +171,7 @@ def test_get_browser_viewport_clamps_to_client_area(monkeypatch):
 
 
 def test_get_browser_viewport_missing_render_widget_raises(monkeypatch):
-    window = _fake_window(100, "《云·终末地》官方网站 - Google Chrome")
+    window = _fake_window(100, "云·终末地 - Google Chrome")
     monkeypatch.setattr(
         windows_utils.win32gui,
         "EnumChildWindows",
