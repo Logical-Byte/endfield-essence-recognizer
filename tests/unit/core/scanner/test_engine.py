@@ -90,6 +90,18 @@ class MockWindowActions:
         self.wait_calls.append(seconds)
 
 
+class _StopDuringWaitActions(MockWindowActions):
+    """第一次 wait 时设置停止事件，模拟等待期间用户按停止。"""
+
+    def __init__(self, stop_event: threading.Event):
+        super().__init__()
+        self._stop_event = stop_event
+
+    def wait(self, seconds: float) -> None:
+        super().wait(seconds)
+        self._stop_event.set()
+
+
 @pytest.fixture
 def mock_scanner_context():
     # Mock recognizers
@@ -206,14 +218,35 @@ def test_scanner_engine_execution(
     mock_scanner_context.attr_recognizer.recognize_roi.assert_called()
 
 
+@pytest.mark.parametrize(
+    ("delay_ms", "expected_seconds"),
+    [(0, 0.0), (1234, 1.234), (5000, 5.0)],
+)
 def test_scanner_engine_uses_configured_click_delay(
-    mock_scanner_context, mock_user_setting_manager, mock_profile
+    mock_scanner_context,
+    mock_user_setting_manager,
+    mock_profile,
+    delay_ms,
+    expected_seconds,
 ):
-    """点击基质后的等待时间取自 scan_click_delay_ms，而不是写死的 0.3 秒。"""
+    """点击基质后的等待时间取自 scan_click_delay_ms，覆盖 0/中间值/上限。"""
     mock_user_setting_manager.get_user_setting.return_value = UserSetting(
-        scan_click_delay_ms=1234
+        scan_click_delay_ms=delay_ms
     )
-    window_actions = MockWindowActions()
+
+    class _NoWindowWaitActions(MockWindowActions):
+        """窗口已在目标状态，不产生激活/显示等待，只统计点击基质后的等待。"""
+
+        def restore(self) -> bool:
+            return False
+
+        def activate(self) -> bool:
+            return False
+
+        def show(self) -> bool:
+            return False
+
+    window_actions = _NoWindowWaitActions()
     engine = ScannerEngine(
         ctx=mock_scanner_context,
         image_source=MockImageSource(),
@@ -225,7 +258,46 @@ def test_scanner_engine_uses_configured_click_delay(
     engine.execute(threading.Event())
 
     assert window_actions.click_calls == [(100, 200)]
-    assert window_actions.wait_calls[-1] == pytest.approx(1.234)
+    assert sum(window_actions.wait_calls) == pytest.approx(expected_seconds)
+    if expected_seconds == 0:
+        assert window_actions.wait_calls == []
+    else:
+        assert window_actions.wait_calls
+        assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
+
+
+def test_scan_current_page_stops_when_stop_requested_during_click_wait(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """等待期间按停止后不再识别，且不必等满配置的 5 秒。"""
+    stop_event = threading.Event()
+    window_actions = _StopDuringWaitActions(stop_event)
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    recognized = []
+    monkeypatch.setattr(
+        scanner_engine_module,
+        "recognize_essence",
+        lambda *_args: recognized.append(True),
+    )
+
+    engine._scan_current_page(
+        stop_event,
+        UserSetting(scan_click_delay_ms=5000),
+        [100],
+        [200],
+        start_row_index=0,
+    )
+
+    assert stop_event.is_set()
+    assert window_actions.click_calls == [(100, 200)]
+    assert window_actions.wait_calls == [pytest.approx(0.1)]
+    assert recognized == []
 
 
 def test_scanner_engine_stop_event(
@@ -1295,7 +1367,8 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
 
     # 只点击并识别了未锁定的第 2 列
     assert window_actions.click_calls == [(200, 200)]
-    assert window_actions.wait_calls == [pytest.approx(0.432)]
+    assert sum(window_actions.wait_calls) == pytest.approx(0.432)
+    assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
     assert len(recognized) == 1
     # 跳过的格子不参与重复判定
     assert result is False
@@ -2306,10 +2379,8 @@ def test_scan_current_page_skips_empty_tail_cells(
     )
 
     assert window_actions.click_calls == [(100, 200), (200, 200)]
-    assert window_actions.wait_calls == [
-        pytest.approx(0.876),
-        pytest.approx(0.876),
-    ]
+    assert sum(window_actions.wait_calls) == pytest.approx(1.752)
+    assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
 
 
 def test_occupancy_recomputed_after_overscroll_correction(

@@ -107,6 +107,9 @@ _SCROLL_STABLE_DIFF_THRESHOLD = 1.5
 #: 多出的部分由游戏 clamp/回弹吸收，不影响实测口径。
 _LAST_PAGE_EXTRA_ROWS = 2
 
+#: 点击基质后的等待按片切分，片间检查停止事件，避免最长 5s 的等待让停止失效。
+_CLICK_WAIT_SLICE_SECONDS = 0.1
+
 
 @dataclass
 class _CleanupRecord:
@@ -352,6 +355,26 @@ def _collect_actual_marker_debug(
 def _essence_click_wait_seconds(user_setting: UserSetting) -> float:
     """点击基质卡片后等待界面加载的秒数（配置以毫秒保存）。"""
     return user_setting.scan_click_delay_ms / 1000.0
+
+
+def _wait_essence_click_delay(
+    window_actions: WindowActions,
+    seconds: float,
+    stop_event: threading.Event,
+) -> bool:
+    """等待点击基质后的界面刷新，并在分片之间响应停止事件。
+
+    Returns:
+        True 表示等待完成且未收到停止请求；False 表示等待期间收到停止请求。
+    """
+    remaining = seconds
+    while remaining > 1e-9:
+        if stop_event.is_set():
+            return False
+        slice_seconds = min(remaining, _CLICK_WAIT_SLICE_SECONDS)
+        window_actions.wait(slice_seconds)
+        remaining = max(0.0, remaining - slice_seconds)
+    return not stop_event.is_set()
 
 
 def detect_skipped_cells(
@@ -1281,7 +1304,13 @@ class ScannerEngine:
                 self._profile.essence_icon_x_list[record.col],
                 self._profile.essence_icon_y_list[record.row] + page_row_offset,
             )
-            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
+            if not _wait_essence_click_delay(
+                self._window_actions,
+                _essence_click_wait_seconds(user_setting),
+                stop_event,
+            ):
+                logger.info("冗余清理被中断。")
+                return "aborted"
 
             data = recognize_essence(self._image_source, self.ctx, self._profile)
             if (
@@ -2218,7 +2247,13 @@ class ScannerEngine:
             )
 
             # 等待信息面板加载完成后再识别（时长可由设置调整）
-            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
+            if not _wait_essence_click_delay(
+                self._window_actions,
+                _essence_click_wait_seconds(user_setting),
+                stop_event,
+            ):
+                logger.info("基质扫描被中断。")
+                break
 
             # 识别基质信息
             data = self._recognize_essence_with_debug(1, i, j)
@@ -3170,7 +3205,13 @@ class DraggableScannerEngine(ScannerEngine):
                         "y": relative_y,
                     },
                 )
-                self._window_actions.wait(_essence_click_wait_seconds(user_setting))
+                if not _wait_essence_click_delay(
+                    self._window_actions,
+                    _essence_click_wait_seconds(user_setting),
+                    stop_event,
+                ):
+                    logger.info("基质扫描被中断。")
+                    return
 
                 # 识别基质信息
                 data = self._recognize_essence_with_debug(page, i, j)
@@ -3854,7 +3895,13 @@ class DraggableScannerEngine(ScannerEngine):
                     "y": y,
                 },
             )
-            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
+            if not _wait_essence_click_delay(
+                self._window_actions,
+                _essence_click_wait_seconds(user_setting),
+                stop_event,
+            ):
+                logger.info("基质扫描被中断。")
+                return False
 
             data = self._recognize_essence_with_debug(page, row_index, j)
 
