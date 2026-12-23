@@ -441,6 +441,13 @@ def _ensure_remote_release_preconditions(
 ) -> None:
     """检查目标 remote 的 dev 与本地一致，且远端没有目标 tag。"""
     tag = f"v{version}"
+    fetch_urls = _get_remote_urls(root, remote, push=False)
+    push_urls = _get_remote_urls(root, remote, push=True)
+    if fetch_urls != push_urls:
+        raise ReleaseError(
+            f"remote {remote} 的 fetch 地址与 push 地址不一致，无法确定预检目标；"
+            "请统一 remote 地址后再发版"
+        )
     _run_git(root, ["fetch", remote, RELEASE_BRANCH])
     local_head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
     remote_head = _run_git(root, ["rev-parse", "FETCH_HEAD"]).stdout.strip()
@@ -613,6 +620,20 @@ def _remote_push_confirmed_absent(
         remote_refs.get(f"refs/tags/{tag}^{{}}"),
     }
     return branch_head != release_commit and release_commit not in tag_refs
+
+
+def _get_remote_urls(
+    root: Path,
+    remote: str,
+    *,
+    push: bool,
+) -> list[str]:
+    """读取 remote 的全部 fetch 或 push 地址。"""
+    args = ["remote", "get-url", "--all"]
+    if push:
+        args = ["remote", "get-url", "--push", "--all"]
+    output = _run_git(root, [*args, remote]).stdout
+    return [url.strip() for url in output.splitlines() if url.strip()]
 
 
 def _run_uv_sync(root: Path) -> None:

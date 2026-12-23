@@ -477,6 +477,28 @@ def test_execute_release_rejects_remote_existing_tag(
     assert _git(repo, "tag", "--list", "v1.6.0") == ""
 
 
+def test_execute_release_rejects_remote_with_different_push_url(
+    release_repo: tuple[Path, Path],
+) -> None:
+    """预检与推送必须指向同一个仓库，地址不一致时直接拒绝。"""
+    repo, _remote = release_repo
+    push_target = repo.parent / "push-target.git"
+    _git(repo.parent, "init", "--bare", str(push_target))
+    _git(repo, "remote", "set-url", "--push", "origin", str(push_target))
+    original_head = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(ReleaseError, match="fetch 地址与 push 地址不一致"):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+    assert _git(repo, "status", "--porcelain") == ""
+
+
 def test_execute_release_checks_uv_before_writing(
     release_repo: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
