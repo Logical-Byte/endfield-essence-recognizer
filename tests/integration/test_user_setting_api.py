@@ -154,6 +154,22 @@ def test_post_config_invalid_data(client):
     assert response.status_code == 422
 
 
+def test_post_config_roundtrips_scan_click_delay_bounds(client, test_settings_file):
+    """扫描点击延迟的 0/默认值/上限保存后应原样读回并落盘。"""
+    for expected in (0, 300, 5000):
+        response = client.post("/api/config", json={"scan_click_delay_ms": expected})
+        assert response.status_code == 200
+        assert response.json()["scan_click_delay_ms"] == expected
+
+        reloaded = client.get("/api/config")
+        assert reloaded.status_code == 200
+        assert reloaded.json()["scan_click_delay_ms"] == expected
+
+        disk_manager = UserSettingManager(test_settings_file)
+        disk_manager.load_user_setting()
+        assert disk_manager.get_user_setting().scan_click_delay_ms == expected
+
+
 def test_post_config_version_mismatch(client, test_manager):
     """Test the POST /api/config endpoint with a version mismatch."""
     from endfield_essence_recognizer.schemas.user_setting import UserSetting
