@@ -311,9 +311,23 @@ def test_execute_release_commits_tags_and_pushes(
 
 def test_execute_release_dry_run_does_not_modify_repository(
     release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo, remote = release_repo
     original_head = _git(repo, "rev-parse", "HEAD")
+    original_run_git = release_module._run_git
+    git_commands: list[list[str]] = []
+
+    def record_git(
+        root: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        git_commands.append(list(args))
+        return original_run_git(root, args, check=check)
+
+    monkeypatch.setattr(release_module, "_run_git", record_git)
 
     execute_release("1.6.0", repo, dry_run=True, today=_RELEASE_DATE)
 
@@ -326,6 +340,7 @@ def test_execute_release_dry_run_does_not_modify_repository(
     assert _git(repo, "status", "--porcelain") == ""
     assert _git(repo, "tag", "--list", "v1.6.0") == ""
     assert _git(remote, "rev-parse", "refs/heads/dev") == original_head
+    assert all(command[0] not in {"fetch", "ls-remote"} for command in git_commands)
 
 
 def test_execute_release_rejects_dirty_worktree(

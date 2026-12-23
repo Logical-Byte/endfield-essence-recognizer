@@ -226,13 +226,14 @@ def execute_release(
 
     new_pyproject = update_pyproject_version(pyproject_text, normalized)
     new_changelog = promote_unreleased(changelog_text, normalized, released_on)
-    _ensure_release_preconditions(normalized, root)
+    _ensure_release_preconditions(normalized, root, check_remote=not dry_run)
 
     if dry_run:
         print(f"将更新 pyproject.toml：{current_version} -> {normalized}")
         print(f"将整理 CHANGELOG.md：## 未发布 -> ## v{normalized} - {released_on}")
         print(
-            "将执行 uv sync、git commit、git tag，并推送 dev 与 tag（--dry-run 未写入）"
+            "将执行 uv sync、git commit、git tag，并推送 dev 与 tag"
+            "（--dry-run 未写入，也未校验远端同步与远端 tag）"
         )
         return
 
@@ -298,7 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="只检查并打印将要执行的步骤，不修改文件",
+        help="只检查并打印将要执行的步骤，不修改文件，也不校验远端同步与远端 tag",
     )
     parser.add_argument(
         "--check",
@@ -375,7 +376,9 @@ def _section_has_categorized_items(lines: list[str], heading_index: int) -> bool
     return False
 
 
-def _ensure_release_preconditions(version: str, root: Path) -> None:
+def _ensure_release_preconditions(
+    version: str, root: Path, *, check_remote: bool = True
+) -> None:
     """检查分支、工作区、远端同步状态和 tag 是否存在。"""
     branch = _run_git(root, ["branch", "--show-current"]).stdout.strip()
     if branch != RELEASE_BRANCH:
@@ -393,6 +396,9 @@ def _ensure_release_preconditions(version: str, root: Path) -> None:
     tag = f"v{version}"
     if _run_git(root, ["tag", "--list", tag]).stdout.strip():
         raise ReleaseError(f"本地已存在 tag {tag}")
+
+    if not check_remote:
+        return
 
     _run_git(root, ["fetch", REMOTE_NAME, RELEASE_BRANCH])
     local_head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
