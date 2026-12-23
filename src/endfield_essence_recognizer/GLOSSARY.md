@@ -401,7 +401,7 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 `scan_click_delay_ms`（默认 300ms）→ 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 `scan_click_delay_ms`（默认 300ms，分片等待并响应停止事件）→ 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
 - **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
 - 自动翻页引擎的每页处理（每页开始前先校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
@@ -541,7 +541,7 @@
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
 | `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；无实测锚点时失败或 >±50% 行高回退配置网格；末页用实测净位移锚定行对齐）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
 | `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本；前端开关已移除，迁移到 v12 时强制关闭 |
-| `scan_click_delay_ms` | `300` | 点击基质卡片后、识别前等待界面加载的时间（毫秒，0–5000）；单页扫描、自动翻页扫描、单行扫描与冗余清理回访共用；扫描开始时取配置快照，修改后下一次扫描生效 |
+| `scan_click_delay_ms` | `300` | 点击基质卡片后、识别前等待界面加载的时间（毫秒，0–5000）；单页扫描、自动翻页扫描、单行扫描与冗余清理回访共用；扫描开始时取配置快照，修改后下一次扫描生效；等待按片检查停止事件，等待期间按停止会中止当前格 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |
 
