@@ -1,0 +1,443 @@
+"""一条命令完成发版：更新版本号、整理更新日志、提交、打标签并推送。
+
+用法：
+    uv run python scripts/release.py X.Y.Z --dry-run
+    uv run python scripts/release.py X.Y.Z
+    uv run python scripts/release.py --check vX.Y.Z
+
+发版流程：
+1. 检查当前分支为 dev、工作区干净，且本地分支与 origin/dev 一致；
+2. 将 pyproject.toml 的 [project].version 更新为 X.Y.Z，并执行 uv sync；
+3. 把 CHANGELOG.md 的「未发布」小节改为「vX.Y.Z - 当天日期」，再在顶部插入空「未发布」；
+4. 提交上述文件，创建并推送 tag vX.Y.Z。
+
+提交与 tag 通过一次原子 push 推送，避免只推了一半。
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+RELEASE_BRANCH = "dev"
+REMOTE_NAME = "origin"
+
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_PYPROJECT_VERSION_LINE_RE = re.compile(
+    r"^(?P<prefix>\s*version\s*=\s*)(?P<quote>['\"])"
+    r"(?P<value>[^'\"]*)(?P=quote)(?P<suffix>.*)$"
+)
+_H2_HEADING_RE = re.compile(r"^##\s+(?P<title>.+?)\s*$")
+_H3_HEADING_RE = re.compile(r"^###\s+(?P<title>.+?)\s*$")
+_VERSION_HEADING_PREFIX_RE = re.compile(
+    r"^##\s+[vV]?(?P<version>\d+\.\d+\.\d+)(?:\s|$)"
+)
+_RELEASE_HEADING_RE = re.compile(
+    r"^##\s+v(?P<version>\d+\.\d+\.\d+)\s+-\s+(?P<date>\d{4}-\d{2}-\d{2})\s*$"
+)
+_UNRELEASED_TITLES = {"未发布", "Unreleased", "unreleased"}
+
+
+class ReleaseError(RuntimeError):
+    """发版前置条件或执行步骤失败。"""
+
+
+def normalize_version(raw: str) -> str:
+    """去掉可选的 v 前缀并校验 X.Y.Z 版本格式。"""
+    version = raw.strip()
+    if version[:1] in {"v", "V"}:
+        version = version[1:]
+    if not _VERSION_RE.fullmatch(version):
+        raise ReleaseError(f"版本号格式应为 X.Y.Z：{raw!r}")
+    return version
+
+
+def ensure_version_increases(new_version: str, current_version: str) -> None:
+    """确认新版本号严格大于当前版本号。"""
+    new_key = _version_key(normalize_version(new_version))
+    current_key = _version_key(normalize_version(current_version))
+    if new_key <= current_key:
+        raise ReleaseError(
+            f"新版本号 {new_version} 必须大于当前版本号 {current_version}"
+        )
+
+
+def read_pyproject_version(text: str) -> str:
+    """从 pyproject.toml 文本中读取 [project].version。"""
+    try:
+        data = tomllib.loads(text)
+        version = data["project"]["version"]
+    except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+        raise ReleaseError("无法从 pyproject.toml 读取 [project].version") from exc
+    if not isinstance(version, str):
+        raise ReleaseError("pyproject.toml 的 [project].version 必须是字符串")
+    return version
+
+
+def update_pyproject_version(text: str, version: str) -> str:
+    """只替换 pyproject.toml 中 [project] 下的 version 赋值。"""
+    normalized = normalize_version(version)
+    lines = text.splitlines(keepends=True)
+    in_project = False
+    replaced = False
+
+    for index, raw_line in enumerate(lines):
+        line = raw_line.rstrip("\r\n")
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_project = stripped == "[project]"
+            continue
+        if not in_project:
+            continue
+
+        match = _PYPROJECT_VERSION_LINE_RE.match(line)
+        if not match:
+            continue
+        if replaced:
+            raise ReleaseError("pyproject.toml 的 [project] 中存在多个 version 字段")
+
+        new_line = (
+            f"{match.group('prefix')}{match.group('quote')}{normalized}"
+            f"{match.group('quote')}{match.group('suffix')}"
+        )
+        line_ending = raw_line[len(line) :]
+        lines[index] = new_line + line_ending
+        replaced = True
+
+    if not replaced:
+        raise ReleaseError("pyproject.toml 的 [project] 中未找到 version 字段")
+
+    result = "".join(lines)
+    if read_pyproject_version(result) != normalized:
+        raise ReleaseError("更新 pyproject.toml 的版本号失败")
+    return result
+
+
+def promote_unreleased(
+    markdown: str,
+    version: str,
+    release_date: date | None = None,
+) -> str:
+    """把「未发布」固化为指定版本，并在其上方插入新的空「未发布」小节。"""
+    normalized = normalize_version(version)
+    released_on = release_date or date.today()
+    lines = markdown.splitlines(keepends=True)
+
+    if _find_version_heading_indices(lines, normalized):
+        raise ReleaseError(f"CHANGELOG.md 已存在 v{normalized} 的版本小节")
+
+    unreleased_index = _find_unreleased_index(lines)
+    if not _section_has_categorized_items(lines, unreleased_index):
+        raise ReleaseError("CHANGELOG.md 的「未发布」小节没有可发布的条目")
+
+    line_ending = "\r\n" if lines[unreleased_index].endswith("\r\n") else "\n"
+    lines[unreleased_index] = (
+        f"## v{normalized} - {released_on.isoformat()}{line_ending}"
+    )
+    lines[unreleased_index:unreleased_index] = [
+        f"## 未发布{line_ending}",
+        line_ending,
+    ]
+
+    result = "".join(lines)
+    validate_release_changelog(result, normalized)
+    return result
+
+
+def validate_release_changelog(markdown: str, version: str) -> None:
+    """校验 CHANGELOG.md 中存在非空的目标版本小节。"""
+    normalized = normalize_version(version)
+    lines = markdown.splitlines(keepends=True)
+    heading_indices = _find_version_heading_indices(lines, normalized)
+    if not heading_indices:
+        raise ReleaseError(f"CHANGELOG.md 缺少 v{normalized} 的版本小节")
+    if len(heading_indices) > 1:
+        raise ReleaseError(f"CHANGELOG.md 存在多个 v{normalized} 的版本小节")
+
+    index = heading_indices[0]
+    heading = lines[index].rstrip("\r\n")
+    match = _RELEASE_HEADING_RE.match(heading)
+    if not match:
+        raise ReleaseError(
+            f"CHANGELOG.md 的 v{normalized} 标题格式应为 `## vX.Y.Z - YYYY-MM-DD`"
+        )
+    try:
+        date.fromisoformat(match.group("date"))
+    except ValueError as exc:
+        raise ReleaseError(
+            f"CHANGELOG.md 的 v{normalized} 发布日期不合法：{match.group('date')}"
+        ) from exc
+    if not _section_has_categorized_items(lines, index):
+        raise ReleaseError(f"CHANGELOG.md 的 v{normalized} 小节没有条目")
+
+
+def validate_release_metadata(
+    pyproject_text: str,
+    changelog_text: str,
+    version: str,
+) -> None:
+    """校验 pyproject.toml 与 CHANGELOG.md 都包含目标版本。"""
+    normalized = normalize_version(version)
+    current_version = read_pyproject_version(pyproject_text)
+    if current_version != normalized:
+        raise ReleaseError(
+            f"pyproject.toml 的版本号 ({current_version}) 与目标版本"
+            f" ({normalized}) 不一致"
+        )
+    validate_release_changelog(changelog_text, normalized)
+
+
+def check_release(version: str, root: Path = PROJECT_ROOT) -> None:
+    """只校验 pyproject.toml 与 CHANGELOG.md，不修改任何文件。"""
+    normalized = normalize_version(version)
+    pyproject_text = _read_file(root / "pyproject.toml", label="pyproject.toml")
+    changelog_text = _read_file(root / "CHANGELOG.md", label="CHANGELOG.md")
+    validate_release_metadata(pyproject_text, changelog_text, normalized)
+
+
+def execute_release(
+    version: str,
+    root: Path = PROJECT_ROOT,
+    *,
+    dry_run: bool = False,
+    today: date | None = None,
+) -> None:
+    """按发版流程修改版本与更新日志并完成提交、打标签和推送。"""
+    normalized = normalize_version(version)
+    released_on = today or date.today()
+    pyproject_path = root / "pyproject.toml"
+    changelog_path = root / "CHANGELOG.md"
+
+    pyproject_text = _read_file(pyproject_path, label="pyproject.toml")
+    changelog_text = _read_file(changelog_path, label="CHANGELOG.md")
+    current_version = read_pyproject_version(pyproject_text)
+    ensure_version_increases(normalized, current_version)
+
+    new_pyproject = update_pyproject_version(pyproject_text, normalized)
+    new_changelog = promote_unreleased(changelog_text, normalized, released_on)
+    _ensure_release_preconditions(normalized, root)
+
+    if dry_run:
+        print(f"将更新 pyproject.toml：{current_version} -> {normalized}")
+        print(f"将整理 CHANGELOG.md：## 未发布 -> ## v{normalized} - {released_on}")
+        print(
+            "将执行 uv sync、git commit、git tag，并推送 dev 与 tag（--dry-run 未写入）"
+        )
+        return
+
+    _write_file(pyproject_path, new_pyproject, label="pyproject.toml")
+    _run_uv_sync(root)
+    _write_file(changelog_path, new_changelog, label="CHANGELOG.md")
+    _run_git(
+        root,
+        ["add", "--", "pyproject.toml", "uv.lock", "CHANGELOG.md"],
+    )
+    _run_git(root, ["commit", "-m", f"chore: release {normalized}"])
+
+    tag = f"v{normalized}"
+    _run_git(root, ["tag", tag])
+    _run_git(
+        root,
+        [
+            "push",
+            "--atomic",
+            REMOTE_NAME,
+            f"HEAD:refs/heads/{RELEASE_BRANCH}",
+            f"refs/tags/{tag}",
+        ],
+    )
+    print(f"已推送 v{normalized}，tag 将触发构建与发布工作流。")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """命令行入口。"""
+    parser = argparse.ArgumentParser(description="一条命令完成发版")
+    parser.add_argument("version", help="目标版本号，例如 1.6.0")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只检查并打印将要执行的步骤，不修改文件",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="只校验 pyproject.toml 与 CHANGELOG.md 的版本信息",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        if args.check:
+            if args.dry_run:
+                raise ReleaseError("--check 不能与 --dry-run 同时使用")
+            check_release(args.version)
+            print(f"发版元数据校验通过：v{normalize_version(args.version)}")
+            return 0
+
+        execute_release(args.version, dry_run=args.dry_run)
+    except ReleaseError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _version_key(version: str) -> tuple[int, int, int]:
+    """把已校验的 X.Y.Z 版本转换为可比较的元组。"""
+    major, minor, patch = version.split(".")
+    return int(major), int(minor), int(patch)
+
+
+def _find_unreleased_index(lines: list[str]) -> int:
+    """找到唯一的未发布小节，并要求它位于所有版本小节之前。"""
+    matches: list[int] = []
+    for index, raw_line in enumerate(lines):
+        match = _H2_HEADING_RE.match(raw_line.rstrip("\r\n"))
+        if match and match.group("title") in _UNRELEASED_TITLES:
+            matches.append(index)
+
+    if not matches:
+        raise ReleaseError("CHANGELOG.md 缺少「## 未发布」小节")
+    if len(matches) > 1:
+        raise ReleaseError("CHANGELOG.md 中存在多个未发布小节")
+
+    unreleased_index = matches[0]
+    for raw_line in lines[:unreleased_index]:
+        if _H2_HEADING_RE.match(raw_line.rstrip("\r\n")):
+            raise ReleaseError("「未发布」小节必须是 CHANGELOG.md 的第一个二级标题")
+    return unreleased_index
+
+
+def _find_version_heading_indices(lines: list[str], version: str) -> list[int]:
+    """返回标题中版本号等于目标版本的所有二级标题行号。"""
+    indices: list[int] = []
+    for index, raw_line in enumerate(lines):
+        match = _VERSION_HEADING_PREFIX_RE.match(raw_line.rstrip("\r\n"))
+        if match and match.group("version") == version:
+            indices.append(index)
+    return indices
+
+
+def _section_has_categorized_items(lines: list[str], heading_index: int) -> bool:
+    """判断二级标题下是否有位于三级分类中的列表条目。"""
+    in_category = False
+    for raw_line in lines[heading_index + 1 :]:
+        line = raw_line.rstrip("\r\n").strip()
+        if not line:
+            continue
+        if _H2_HEADING_RE.match(line):
+            break
+        if _H3_HEADING_RE.match(line):
+            in_category = True
+            continue
+        if in_category and line.startswith("- "):
+            return True
+    return False
+
+
+def _ensure_release_preconditions(version: str, root: Path) -> None:
+    """检查分支、工作区、远端同步状态和 tag 是否存在。"""
+    branch = _run_git(root, ["branch", "--show-current"]).stdout.strip()
+    if branch != RELEASE_BRANCH:
+        raise ReleaseError(
+            f"请在 {RELEASE_BRANCH} 分支发版，当前分支为 {branch or '未知'}"
+        )
+
+    status = _run_git(root, ["status", "--porcelain"]).stdout
+    if status.strip():
+        raise ReleaseError("工作区不干净，请先提交或暂存所有改动")
+
+    tag = f"v{version}"
+    if _run_git(root, ["tag", "--list", tag]).stdout.strip():
+        raise ReleaseError(f"本地已存在 tag {tag}")
+
+    _run_git(root, ["fetch", REMOTE_NAME, RELEASE_BRANCH])
+    local_head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
+    remote_head = _run_git(root, ["rev-parse", "FETCH_HEAD"]).stdout.strip()
+    if local_head != remote_head:
+        raise ReleaseError(f"本地 {RELEASE_BRANCH} 与远端不一致，请先同步后再发版")
+
+    remote_tag = _run_git(
+        root,
+        [
+            "ls-remote",
+            "--tags",
+            REMOTE_NAME,
+            f"refs/tags/{tag}",
+        ],
+    ).stdout.strip()
+    if remote_tag:
+        raise ReleaseError(f"远端已存在 tag {tag}")
+
+
+def _run_git(
+    root: Path,
+    args: Sequence[str],
+    *,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """在项目根目录执行 git 并捕获输出。"""
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        raise ReleaseError(f"无法执行 git：{exc}") from exc
+
+    if check and result.returncode != 0:
+        command = "git " + " ".join(args)
+        details = "\n".join(
+            part for part in (result.stdout.strip(), result.stderr.strip()) if part
+        )
+        raise ReleaseError(f"执行 `{command}` 失败。\n{details}")
+    return result
+
+
+def _run_uv_sync(root: Path) -> None:
+    """在项目根目录执行 uv sync，同步 uv.lock 与本地环境。"""
+    uv_path = shutil.which("uv")
+    if uv_path is None:
+        raise ReleaseError("未找到 uv 命令，无法同步 uv.lock")
+    try:
+        result = subprocess.run([uv_path, "sync"], cwd=root, check=False)
+    except OSError as exc:
+        raise ReleaseError(f"无法执行 uv sync：{exc}") from exc
+    if result.returncode != 0:
+        raise ReleaseError("uv sync 失败")
+
+
+def _read_file(path: Path, *, label: str) -> str:
+    """按原样读取 UTF-8 文本，保留换行符。"""
+    try:
+        with path.open("r", encoding="utf-8", newline="") as file:
+            return file.read()
+    except (OSError, UnicodeError) as exc:
+        raise ReleaseError(f"读取 {label} 失败：{exc}") from exc
+
+
+def _write_file(path: Path, content: str, *, label: str) -> None:
+    """按原样写入 UTF-8 文本，保留换行符。"""
+    try:
+        with path.open("w", encoding="utf-8", newline="") as file:
+            file.write(content)
+    except (OSError, UnicodeError) as exc:
+        raise ReleaseError(f"写入 {label} 失败：{exc}") from exc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

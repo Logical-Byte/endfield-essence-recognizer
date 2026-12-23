@@ -1,0 +1,353 @@
+"""发版脚本的单元测试。"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+_PROJECT_ROOT = Path(__file__).parent.parent.parent.parent.resolve()
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import scripts.release as release_module  # noqa: E402
+from endfield_essence_recognizer.services.changelog_service import (  # noqa: E402
+    parse_changelog,
+)
+from scripts.release import (  # noqa: E402
+    ReleaseError,
+    ensure_version_increases,
+    execute_release,
+    normalize_version,
+    promote_unreleased,
+    read_pyproject_version,
+    update_pyproject_version,
+    validate_release_changelog,
+    validate_release_metadata,
+)
+
+_RELEASE_DATE = date(2026, 12, 23)
+
+_PYPROJECT = """[project]
+name = "demo"
+version = "1.5.0"  # 当前版本
+
+[tool.demo]
+version = "9.9.9"
+"""
+
+_CHANGELOG = """# 更新日志
+
+维护说明。
+
+## 未发布
+
+### 新增
+
+- 新功能。
+
+### 修复
+
+- 修复问题。
+
+## v1.5.0 - 2026-11-21
+
+### 调整
+
+- 旧调整。
+"""
+
+_RELEASED_CHANGELOG = """# 更新日志
+
+维护说明。
+
+## 未发布
+
+## v1.6.0 - 2026-12-23
+
+### 新增
+
+- 新功能。
+
+### 修复
+
+- 修复问题。
+
+## v1.5.0 - 2026-11-21
+
+### 调整
+
+- 旧调整。
+"""
+
+
+class TestVersions:
+    """版本号格式与比较测试。"""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("1.6.0", "1.6.0"),
+            ("v1.6.0", "1.6.0"),
+            (" V1.6.0 ", "1.6.0"),
+        ],
+    )
+    def test_normalize_version(self, raw: str, expected: str) -> None:
+        assert normalize_version(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["", "1.6", "1.6.0.1", "v1.6", "release-1.6.0"])
+    def test_normalize_version_rejects_invalid_values(self, raw: str) -> None:
+        with pytest.raises(ReleaseError, match="X.Y.Z"):
+            normalize_version(raw)
+
+    def test_ensure_version_increases(self) -> None:
+        ensure_version_increases("1.6.0", "1.5.0")
+
+        with pytest.raises(ReleaseError, match="必须大于"):
+            ensure_version_increases("1.5.0", "1.5.0")
+        with pytest.raises(ReleaseError, match="必须大于"):
+            ensure_version_increases("1.4.9", "1.5.0")
+
+
+class TestPyproject:
+    """pyproject.toml 版本读写测试。"""
+
+    def test_read_pyproject_version(self) -> None:
+        assert read_pyproject_version(_PYPROJECT) == "1.5.0"
+
+    def test_update_pyproject_version_only_changes_project_version(self) -> None:
+        result = update_pyproject_version(_PYPROJECT, "1.6.0")
+
+        assert read_pyproject_version(result) == "1.6.0"
+        assert 'version = "9.9.9"' in result
+        assert "# 当前版本" in result
+        assert 'version = "1.6.0"  # 当前版本' in result
+
+    def test_update_pyproject_version_preserves_crlf(self) -> None:
+        result = update_pyproject_version(_PYPROJECT.replace("\n", "\r\n"), "1.6.0")
+
+        assert 'version = "1.6.0"  # 当前版本\r\n' in result
+        assert "\r\n" in result
+
+    def test_update_pyproject_version_requires_project_section(self) -> None:
+        with pytest.raises(ReleaseError, match="未找到"):
+            update_pyproject_version('[tool.demo]\nname = "demo"\n', "1.6.0")
+
+
+class TestChangelog:
+    """CHANGELOG.md 版本整理与校验测试。"""
+
+    def test_promote_unreleased(self) -> None:
+        result = promote_unreleased(_CHANGELOG, "1.6.0", _RELEASE_DATE)
+
+        assert result == _RELEASED_CHANGELOG
+
+    def test_promote_unreleased_result_is_parseable(self) -> None:
+        result = promote_unreleased(_CHANGELOG, "1.6.0", _RELEASE_DATE)
+        entries = parse_changelog(result)
+
+        assert [entry.version for entry in entries] == ["1.6.0", "1.5.0"]
+        assert entries[0].date == "2026-12-23"
+        assert entries[0].sections[0].items == ["新功能。"]
+        assert entries[1].version == "1.5.0"
+
+    def test_promote_unreleased_preserves_crlf(self) -> None:
+        result = promote_unreleased(
+            _CHANGELOG.replace("\n", "\r\n"),
+            "1.6.0",
+            _RELEASE_DATE,
+        )
+
+        assert result == _RELEASED_CHANGELOG.replace("\n", "\r\n")
+
+    def test_promote_unreleased_rejects_missing_unreleased(self) -> None:
+        markdown = _CHANGELOG.replace("## 未发布", "## 已发布")
+
+        with pytest.raises(ReleaseError, match="缺少"):
+            promote_unreleased(markdown, "1.6.0", _RELEASE_DATE)
+
+    def test_promote_unreleased_rejects_empty_section(self) -> None:
+        markdown = "# 更新日志\n\n## 未发布\n\n## v1.5.0 - 2026-11-21\n"
+
+        with pytest.raises(ReleaseError, match="没有可发布"):
+            promote_unreleased(markdown, "1.6.0", _RELEASE_DATE)
+
+    def test_promote_unreleased_requires_category(self) -> None:
+        markdown = "# 更新日志\n\n## 未发布\n\n- 未分类条目\n"
+
+        with pytest.raises(ReleaseError, match="没有可发布"):
+            promote_unreleased(markdown, "1.6.0", _RELEASE_DATE)
+
+    def test_promote_unreleased_rejects_existing_version(self) -> None:
+        with pytest.raises(ReleaseError, match="已存在"):
+            promote_unreleased(_CHANGELOG, "1.5.0", _RELEASE_DATE)
+
+    def test_promote_unreleased_requires_unreleased_first(self) -> None:
+        markdown = _CHANGELOG.replace(
+            "## 未发布",
+            "## 说明\n\n## 未发布",
+        )
+
+        with pytest.raises(ReleaseError, match="第一个二级标题"):
+            promote_unreleased(markdown, "1.6.0", _RELEASE_DATE)
+
+    def test_validate_release_changelog(self) -> None:
+        validate_release_changelog(_RELEASED_CHANGELOG, "1.6.0")
+
+    def test_validate_release_changelog_requires_version_section(self) -> None:
+        with pytest.raises(ReleaseError, match="缺少"):
+            validate_release_changelog(_CHANGELOG, "1.6.0")
+
+    def test_validate_release_changelog_requires_date_format(self) -> None:
+        markdown = _RELEASED_CHANGELOG.replace(
+            "## v1.6.0 - 2026-12-23",
+            "## v1.6.0",
+        )
+
+        with pytest.raises(ReleaseError, match="标题格式"):
+            validate_release_changelog(markdown, "1.6.0")
+
+    def test_validate_release_changelog_requires_entries(self) -> None:
+        markdown = """# 更新日志
+
+## v1.6.0 - 2026-12-23
+
+### 新增
+
+## v1.5.0 - 2026-11-21
+
+### 调整
+
+- 旧调整。
+"""
+
+        with pytest.raises(ReleaseError, match="没有条目"):
+            validate_release_changelog(markdown, "1.6.0")
+
+    def test_validate_release_metadata(self) -> None:
+        updated_pyproject = update_pyproject_version(_PYPROJECT, "1.6.0")
+        validate_release_metadata(updated_pyproject, _RELEASED_CHANGELOG, "1.6.0")
+
+        with pytest.raises(ReleaseError, match="不一致"):
+            validate_release_metadata(
+                updated_pyproject,
+                _RELEASED_CHANGELOG,
+                "1.7.0",
+            )
+
+
+def _git(repo: Path, *args: str) -> str:
+    """在临时仓库中执行 git 并返回标准输出。"""
+    result = subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return result.stdout.strip()
+
+
+@pytest.fixture()
+def release_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """创建带本地 bare remote 的临时 git 仓库。"""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--bare", str(remote))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "dev")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+
+    (repo / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
+    (repo / "CHANGELOG.md").write_text(_CHANGELOG, encoding="utf-8")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-u", "origin", "dev")
+
+    return repo, remote
+
+
+def _noop_uv_sync(_root: Path) -> None:
+    """测试中跳过真实的 uv sync。"""
+
+
+def test_execute_release_commits_tags_and_pushes(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, remote = release_repo
+    monkeypatch.setattr(release_module, "_run_uv_sync", _noop_uv_sync)
+
+    execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    pyproject_text = (repo / "pyproject.toml").read_text(encoding="utf-8")
+    assert read_pyproject_version(pyproject_text) == "1.6.0"
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == (_RELEASED_CHANGELOG)
+    assert _git(repo, "log", "-1", "--format=%s") == "chore: release 1.6.0"
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "rev-parse", "HEAD") == _git(
+        remote, "rev-parse", "refs/heads/dev"
+    )
+    assert _git(remote, "tag", "--list", "v1.6.0") == "v1.6.0"
+
+    changed_files = set(
+        _git(
+            repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"
+        ).splitlines()
+    )
+    assert {"pyproject.toml", "CHANGELOG.md"} <= changed_files
+
+
+def test_execute_release_dry_run_does_not_modify_repository(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+
+    execute_release("1.6.0", repo, dry_run=True, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+    assert _git(remote, "rev-parse", "refs/heads/dev") == original_head
+
+
+def test_execute_release_rejects_dirty_worktree(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    (repo / "uv.lock").write_text("dirty\n", encoding="utf-8")
+
+    with pytest.raises(ReleaseError, match="工作区"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+
+
+def test_execute_release_rejects_existing_tag(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    _git(repo, "tag", "v1.6.0")
+
+    with pytest.raises(ReleaseError, match="本地已存在 tag"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
