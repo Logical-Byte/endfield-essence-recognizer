@@ -89,7 +89,13 @@ async function checkForChangelogUpdate(): Promise<void> {
   if (lastSeen === current) return
 
   const entries = selectUpdateEntries(changelogEntries.value, current, lastSeen)
-  if (entries.length === 0) return
+  if (entries.length === 0) {
+    if (!changelogEntries.value.some((entry) => entry.version === current)) {
+      // 版本已变化但日志里没有对应条目，常见原因是更新包漏带 CHANGELOG.md。
+      console.warn(`更新日志中缺少当前版本 ${current} 的条目`)
+    }
+    return
+  }
 
   changelogDialogEntries.value = entries
   changelogDialogMode.value = 'update'

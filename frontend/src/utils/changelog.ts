@@ -18,12 +18,29 @@ export function normalizeVersion(version: string): string {
   return version.trim().replace(/^[vV]/, '')
 }
 
+/** 按版本号倒序比较条目；没有版本号的「未发布」条目排在最前。 */
+function compareEntriesDescending(left: ChangelogEntry, right: ChangelogEntry): number {
+  if (left.version === null) return right.version === null ? 0 : -1
+  if (right.version === null) return 1
+
+  const leftParts = left.version.split('.').map((part) => Number.parseInt(part, 10))
+  const rightParts = right.version.split('.').map((part) => Number.parseInt(part, 10))
+  const length = Math.max(leftParts.length, rightParts.length)
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = leftParts[index] ?? 0
+    const rightPart = rightParts[index] ?? 0
+    if (leftPart !== rightPart) return rightPart - leftPart
+  }
+  return 0
+}
+
 /**
- * 从按版本倒序排列的更新日志中选出升级后需要提示的条目。
+ * 从更新日志中选出升级后需要提示的条目。
  *
  * 返回「上次看到的版本之后、当前版本之前（含当前版本）」的条目；
  * 没有已读版本或已读版本不在日志中时只返回当前版本条目；
- * 已是最新、降级或当前版本没有日志时返回空数组。
+ * 已是最新、降级或当前版本没有日志时返回空数组。不依赖调用方传入
+ * 条目的顺序，内部会先按版本号倒序排列。
  */
 export function selectUpdateEntries(
   entries: ChangelogEntry[],
@@ -32,14 +49,15 @@ export function selectUpdateEntries(
 ): ChangelogEntry[] {
   const current = normalizeVersion(currentVersion)
   const lastSeen = normalizeVersion(lastSeenVersion)
-  const currentIndex = entries.findIndex((entry) => entry.version === current)
+  const sortedEntries = entries.toSorted(compareEntriesDescending)
+  const currentIndex = sortedEntries.findIndex((entry) => entry.version === current)
   if (currentIndex === -1) return []
-  const currentEntry = entries[currentIndex]
+  const currentEntry = sortedEntries[currentIndex]
   if (!currentEntry) return []
   if (!lastSeen) return [currentEntry]
 
-  const lastSeenIndex = entries.findIndex((entry) => entry.version === lastSeen)
+  const lastSeenIndex = sortedEntries.findIndex((entry) => entry.version === lastSeen)
   if (lastSeenIndex === -1) return [currentEntry]
   if (lastSeenIndex <= currentIndex) return []
-  return entries.slice(currentIndex, lastSeenIndex)
+  return sortedEntries.slice(currentIndex, lastSeenIndex)
 }

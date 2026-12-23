@@ -39,4 +39,12 @@ describe('selectUpdateEntries', () => {
     expect(selectUpdateEntries(entries, 'v1.6.0', 'v1.4.0')).toHaveLength(2)
     expect(normalizeVersion(' V1.2.3 ')).toBe('1.2.3')
   })
+
+  it('条目顺序错乱时仍按版本倒序选择', () => {
+    const shuffled = [entry('1.4.0'), entry('1.6.0'), entry(null), entry('1.5.0')]
+
+    const selected = selectUpdateEntries(shuffled, '1.6.0', '1.4.0')
+
+    expect(selected.map((item) => item.version)).toEqual(['1.6.0', '1.5.0'])
+  })
 })

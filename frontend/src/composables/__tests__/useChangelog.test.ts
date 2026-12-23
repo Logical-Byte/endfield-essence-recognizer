@@ -111,6 +111,18 @@ describe('useChangelog', () => {
     expect(changelogDialogOpen.value).toBe(false)
   })
 
+  it('版本变化但更新日志缺少当前版本时记录警告', async () => {
+    storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
+    mockApi('1.7.0')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+    await checkForChangelogUpdate()
+
+    expect(changelogDialogOpen.value).toBe(false)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('1.7.0'))
+  })
+
   it('手动打开历史后启动检查不再覆盖弹窗', async () => {
     mockApi()
     const {
