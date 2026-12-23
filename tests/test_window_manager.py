@@ -14,7 +14,6 @@ from endfield_essence_recognizer.core.window.windows_utils import (
     BrowserViewport,
     WindowBinding,
 )
-from endfield_essence_recognizer.dependencies.window import prepare_game_window_manager
 from endfield_essence_recognizer.exceptions import (
     UnsupportedResolutionError,
     WindowNotFoundError,
@@ -198,12 +197,6 @@ def test_prepare_for_automation_reports_failure(bound_cloud_manager):
         pytest.raises(UnsupportedResolutionError, match="无法调整"),
     ):
         manager.prepare_for_automation()
-
-
-def test_prepare_game_window_manager_calls_prepare():
-    manager = MagicMock()
-    assert prepare_game_window_manager(manager) is manager
-    manager.prepare_for_automation.assert_called_once()
 
 
 def test_binding_does_not_switch_when_title_changes(bound_manager):

@@ -4,9 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endfield_essence_recognizer.dependencies import (
-    get_delivery_claimer_engine_dep,
-    get_one_time_recognition_engine_dep,
-    get_scanner_engine_dep,
+    get_delivery_claimer_engine_factory_dep,
+    get_one_time_recognition_engine_factory_dep,
+    get_scanner_engine_factory_dep,
     get_scanner_service,
     require_game_or_webview_is_active,
     require_game_window_exists,
@@ -32,9 +32,15 @@ def client(mock_scanner_service):
     app.dependency_overrides[get_scanner_service] = lambda: mock_scanner_service
     # Mock engines to avoid real initialization
     # use explicit lambdas to avoid fastapi caching MagicMock instance
-    app.dependency_overrides[get_scanner_engine_dep] = lambda: MagicMock()
-    app.dependency_overrides[get_one_time_recognition_engine_dep] = lambda: MagicMock()
-    app.dependency_overrides[get_delivery_claimer_engine_dep] = lambda: MagicMock()
+    app.dependency_overrides[get_scanner_engine_factory_dep] = lambda: (
+        lambda: MagicMock()
+    )
+    app.dependency_overrides[get_one_time_recognition_engine_factory_dep] = lambda: (
+        lambda: MagicMock()
+    )
+    app.dependency_overrides[get_delivery_claimer_engine_factory_dep] = lambda: (
+        lambda: MagicMock()
+    )
 
     # Bypass window checks
     app.dependency_overrides[require_game_window_exists] = lambda: None

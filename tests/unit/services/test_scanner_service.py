@@ -60,18 +60,20 @@ def test_scanner_service_toggle_scan():
     mock_scanner = MagicMock()
     mock_scanner.execute = mock_execute
     service = ScannerService()
+    factory = MagicMock(return_value=mock_scanner)
 
     # First toggle: Start the scan
-    service.toggle_scan(scanner_factory=lambda: mock_scanner)
+    service.toggle_scan(scanner_factory=factory)
     assert execute_called.wait(timeout=1.0)
     assert service.is_running()
 
     # Second toggle: Stop the scan
     # We unblock the worker so the join() inside toggle_scan can complete
     block_execute.set()
-    service.toggle_scan(scanner_factory=lambda: mock_scanner)
+    service.toggle_scan(scanner_factory=factory)
     assert not service.is_running()
     assert service._stop_event.is_set()
+    factory.assert_called_once()
 
 
 def test_scanner_service_already_running():
@@ -92,16 +94,18 @@ def test_scanner_service_already_running():
     mock_scanner.execute.side_effect = side_effect
 
     service = ScannerService()
+    factory = MagicMock(return_value=mock_scanner)
 
     # Start the first time
-    service.start_scan(scanner_factory=lambda: mock_scanner)
+    service.start_scan(scanner_factory=factory)
     assert execute_event.wait(timeout=1.0)
 
     # Calling it again while the first one is blocked should do nothing
-    service.start_scan(scanner_factory=lambda: mock_scanner)
+    service.start_scan(scanner_factory=factory)
 
     # Verify that mock_scanner.execute was only called once
     assert mock_scanner.execute.call_count == 1
+    factory.assert_called_once()
 
     # Cleanup
     block_event.set()
