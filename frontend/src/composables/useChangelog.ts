@@ -84,8 +84,9 @@ async function checkForChangelogUpdate(): Promise<void> {
 }
 
 async function openChangelogHistory(): Promise<void> {
-  dialogRequestToken += 1
+  const requestToken = ++dialogRequestToken
   const loaded = await fetchChangelog()
+  if (requestToken !== dialogRequestToken) return
   changelogDialogEntries.value = loaded
     ? changelogEntries.value.filter((entry) => entry.version !== null)
     : []
@@ -95,6 +96,7 @@ async function openChangelogHistory(): Promise<void> {
 }
 
 function closeChangelogDialog(): void {
+  dialogRequestToken += 1
   changelogDialogOpen.value = false
   if (pendingSeenVersion) {
     safeSetJson(CHANGELOG_LAST_SEEN_STORAGE_KEY, pendingSeenVersion)

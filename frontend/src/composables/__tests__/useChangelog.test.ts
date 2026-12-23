@@ -176,6 +176,30 @@ describe('useChangelog', () => {
     expect(changelogDialogEntries.value).toHaveLength(2)
   })
 
+  it('重试加载期间关闭弹窗后不会再次打开', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fetchMock.mockRejectedValueOnce(new Error('backend unavailable'))
+    let resolveRetry: (response: Response) => void = () => {}
+
+    const { openChangelogHistory, closeChangelogDialog, changelogDialogOpen } = useChangelog()
+
+    await openChangelogHistory()
+    expect(changelogDialogOpen.value).toBe(true)
+
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRetry = resolve
+        }),
+    )
+    const retry = openChangelogHistory()
+    closeChangelogDialog()
+    resolveRetry(mockResponse({ entries }))
+    await retry
+
+    expect(changelogDialogOpen.value).toBe(false)
+  })
+
   it('打开历史日志时展示全部条目，且不改动已读版本', async () => {
     storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
     mockApi()
