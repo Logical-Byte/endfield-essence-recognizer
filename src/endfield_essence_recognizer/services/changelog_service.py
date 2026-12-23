@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import TYPE_CHECKING
 
 from endfield_essence_recognizer.core.path import get_root_dir
@@ -18,6 +19,10 @@ if TYPE_CHECKING:
 _ENTRY_RE = re.compile(r"^##\s+(.+?)\s*$")
 _SECTION_RE = re.compile(r"^###\s+(.+?)\s*$")
 _ITEM_RE = re.compile(r"^-\s+(.+?)\s*$")
+_VERSION_ENTRY_RE = re.compile(
+    r"^[vV]?(?P<version>\d+\.\d+\.\d+)"
+    r"(?:\s+-\s+(?P<date>\d{4}-\d{2}-\d{2}))?$"
+)
 _UNRELEASED_TITLES = {"未发布", "Unreleased", "unreleased"}
 
 
@@ -25,7 +30,8 @@ def parse_changelog(markdown: str) -> list[ChangelogEntry]:
     """把受控格式的 Markdown 更新日志解析为结构化条目。
 
     仅识别 ``## 版本 - 日期`` / ``## 未发布``、``### 分类`` 与 ``- 条目``
-    三级结构；其他说明文字会被忽略，便于在文件开头写维护说明。
+    三级结构；其他说明文字与非版本标题会被忽略，便于在文件开头写维护说明。
+    日期可省略，存在时必须是合法的 ``YYYY-MM-DD``。
 
     Args:
         markdown: 更新日志 Markdown 原文。
@@ -68,13 +74,18 @@ def parse_changelog(markdown: str) -> list[ChangelogEntry]:
             if heading in _UNRELEASED_TITLES:
                 current_entry = ChangelogEntry(unreleased=True)
                 continue
-            version_part, separator, date_part = heading.partition(" - ")
-            version = version_part.strip().removeprefix("v").removeprefix("V")
-            if not version:
+            entry_heading = _VERSION_ENTRY_RE.match(heading)
+            if entry_heading is None:
                 continue
+            date_part = entry_heading.group("date")
+            if date_part is not None:
+                try:
+                    date.fromisoformat(date_part)
+                except ValueError:
+                    continue
             current_entry = ChangelogEntry(
-                version=version,
-                date=date_part.strip() if separator else None,
+                version=entry_heading.group("version"),
+                date=date_part,
             )
             continue
 

@@ -63,6 +63,60 @@ def test_parse_changelog_ignores_unknown_lines() -> None:
     assert entries[0].sections[0].items == ["有效条目"]
 
 
+def test_parse_changelog_ignores_non_version_headings() -> None:
+    entries = parse_changelog("## 说明\n\n### 分类\n\n- 说明条目\n")
+
+    assert entries == []
+
+
+def test_parse_changelog_ignores_malformed_version_headings() -> None:
+    entries = parse_changelog(
+        """
+## v1.6 - 2026-01-01
+
+### 新增
+
+- 缺少修订号
+
+## v1.6.0 - 2026-13-99
+
+### 新增
+
+- 非法日期
+"""
+    )
+
+    assert entries == []
+
+
+def test_parse_changelog_ignores_explanatory_h2_between_entries() -> None:
+    entries = parse_changelog(
+        """
+## v1.5.0 - 2025-01-01
+
+### 修复
+
+- 旧修复
+
+## 说明
+
+### 分类
+
+- 不应挂到上一个版本
+
+## v1.4.0 - 2025-01-01
+
+### 修复
+
+- 更早的修复
+"""
+    )
+
+    assert [entry.version for entry in entries] == ["1.5.0", "1.4.0"]
+    assert entries[0].sections[0].items == ["旧修复"]
+    assert entries[1].sections[0].items == ["更早的修复"]
+
+
 def test_load_changelog_returns_empty_list_when_file_missing(tmp_path: Path) -> None:
     assert load_changelog(tmp_path / "missing.md") == []
 
