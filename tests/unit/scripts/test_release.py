@@ -789,10 +789,103 @@ def test_execute_release_selects_remote_interactively(
         ("https://token@example.com/repo.git", "https://***@example.com/repo.git"),
         ("https://example.com/repo.git", "https://example.com/repo.git"),
         ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
+        (
+            "https://example.com/repo.git?access_token=token-secret",
+            "https://example.com/repo.git?access_token=***",
+        ),
+        (
+            "https://user:secret@example.com/repo.git?token=token-secret&ref=main",
+            "https://***@example.com/repo.git?token=***&ref=main",
+        ),
+        (
+            "https://example.com/repo.git?ref=main",
+            "https://example.com/repo.git?ref=main",
+        ),
     ],
 )
 def test_redact_remote_url_hides_credentials(url: str, expected: str) -> None:
     assert release_module._redact_remote_url(url) == expected
+
+
+def test_run_git_redacts_credentials_in_failure_message(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """git 失败时，命令与 stderr 中的 URL 凭据都要先脱敏。"""
+
+    def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["git"],
+            returncode=1,
+            stdout="",
+            stderr=(
+                "fatal: unable to access "
+                "'https://user:stderr-secret@example.com/repo.git"
+                "?access_token=stderr-token': Could not resolve host"
+            ),
+        )
+
+    monkeypatch.setattr(release_module.subprocess, "run", fake_run)
+
+    with pytest.raises(ReleaseError) as exc_info:
+        release_module._run_git(
+            tmp_path,
+            [
+                "ls-remote",
+                "https://user:command-secret@example.com/repo.git?token=command-token",
+            ],
+        )
+
+    message = str(exc_info.value)
+    assert "command-secret" not in message
+    assert "command-token" not in message
+    assert "stderr-secret" not in message
+    assert "stderr-token" not in message
+    assert "https://***@example.com/repo.git" in message
+    assert "token=***" in message
+
+
+def test_rollback_redacts_credentials_in_git_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回滚步骤记录 git stderr 时也要脱敏。"""
+
+    def fake_run_git(
+        _root: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        assert check is False
+        return subprocess.CompletedProcess(
+            args=["git", *args],
+            returncode=1,
+            stdout="",
+            stderr=(
+                "fatal: unable to access "
+                "'https://user:rollback-secret@example.com/repo.git"
+                "?token=rollback-token'"
+            ),
+        )
+
+    monkeypatch.setattr(release_module, "_run_git", fake_run_git)
+
+    problems = release_module._rollback_release(
+        tmp_path,
+        original_head="original-head",
+        release_commit=None,
+        tag="v1.6.0",
+        tagged=True,
+        git_touched=False,
+        snapshots=[],
+    )
+
+    assert len(problems) == 1
+    assert "rollback-secret" not in problems[0]
+    assert "rollback-token" not in problems[0]
+    assert "https://***@example.com/repo.git" in problems[0]
+    assert "token=***" in problems[0]
 
 
 def test_execute_release_does_not_print_remote_credentials(

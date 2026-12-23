@@ -28,7 +28,7 @@ import tomllib
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -50,6 +50,17 @@ _RELEASE_HEADING_RE = re.compile(
     r"^##\s+v(?P<version>\d+\.\d+\.\d+)\s+-\s+(?P<date>\d{4}-\d{2}-\d{2})\s*$"
 )
 _UNRELEASED_TITLES = {"未发布", "Unreleased", "unreleased"}
+_URL_IN_TEXT_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_URL_TRAILING_PUNCTUATION = ".,;:!?)]}"
+_SENSITIVE_QUERY_KEYWORDS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "credential",
+)
+_SENSITIVE_QUERY_KEYS = {"key", "api_key", "apikey", "auth", "authorization", "sig"}
 
 
 class ReleaseError(RuntimeError):
@@ -315,10 +326,11 @@ def execute_release(
                 snapshots=snapshots,
             )
         except Exception as rollback_exc:
-            rollback_problems = [f"回滚执行异常：{rollback_exc}"]
+            rollback_problems = [_redact_text(f"回滚执行异常：{rollback_exc}")]
         if rollback_problems:
             raise ReleaseError(
-                f"{exc}\n回滚未完全成功：\n" + "\n".join(rollback_problems)
+                f"{_redact_text(str(exc))}\n回滚未完全成功：\n"
+                + "\n".join(rollback_problems)
             ) from exc
         raise
     print(
@@ -543,17 +555,54 @@ def _get_remote_push_url(root: Path, remote: str) -> str:
     return _run_git(root, ["remote", "get-url", "--push", remote]).stdout.strip()
 
 
+def _is_sensitive_query_key(key: str) -> bool:
+    """判断 query 参数名是否可能携带凭据。"""
+    normalized = key.lower()
+    return normalized in _SENSITIVE_QUERY_KEYS or any(
+        keyword in normalized for keyword in _SENSITIVE_QUERY_KEYWORDS
+    )
+
+
+def _redact_query(query: str) -> str:
+    """遮蔽 query 中敏感参数的值，其余参数保持原样。"""
+    if not query:
+        return query
+    redacted_parts: list[str] = []
+    for part in query.split("&"):
+        raw_key, separator, _raw_value = part.partition("=")
+        if separator and _is_sensitive_query_key(unquote_plus(raw_key)):
+            redacted_parts.append(f"{raw_key}=***")
+        else:
+            redacted_parts.append(part)
+    return "&".join(redacted_parts)
+
+
 def _redact_remote_url(url: str) -> str:
-    """遮蔽 URL 中嵌入的用户名、密码或访问令牌。"""
+    """遮蔽 URL 中嵌入的用户名、密码、访问令牌与敏感 query 参数。"""
     if "://" not in url:
         return url
     parts = urlsplit(url)
-    if "@" not in parts.netloc:
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = f"***@{netloc.rsplit('@', 1)[1]}"
+    query = _redact_query(parts.query)
+    if netloc == parts.netloc and query == parts.query:
         return url
-    host = parts.netloc.rsplit("@", 1)[1]
-    return urlunsplit(
-        (parts.scheme, f"***@{host}", parts.path, parts.query, parts.fragment)
-    )
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def _redact_text(text: str) -> str:
+    """遮蔽报错文本中 URL 的凭据，保留其余诊断信息。"""
+
+    def replace_url(match: re.Match[str]) -> str:
+        url = match.group(0)
+        suffix = ""
+        while url and url[-1] in _URL_TRAILING_PUNCTUATION:
+            suffix = url[-1] + suffix
+            url = url[:-1]
+        return f"{_redact_remote_url(url)}{suffix}"
+
+    return _URL_IN_TEXT_RE.sub(replace_url, text)
 
 
 def _run_git(
@@ -574,12 +623,14 @@ def _run_git(
             errors="replace",
         )
     except OSError as exc:
-        raise ReleaseError(f"无法执行 git：{exc}") from exc
+        raise ReleaseError(_redact_text(f"无法执行 git：{exc}")) from exc
 
     if check and result.returncode != 0:
-        command = "git " + " ".join(args)
-        details = "\n".join(
-            part for part in (result.stdout.strip(), result.stderr.strip()) if part
+        command = _redact_text("git " + " ".join(args))
+        details = _redact_text(
+            "\n".join(
+                part for part in (result.stdout.strip(), result.stderr.strip()) if part
+            )
         )
         raise ReleaseError(f"执行 `{command}` 失败。\n{details}")
     return result
@@ -669,7 +720,7 @@ def _rollback_release(
     if tagged:
         result = _run_git(root, ["tag", "-d", tag], check=False)
         if result.returncode != 0:
-            details = (result.stderr or result.stdout).strip()
+            details = _redact_text((result.stderr or result.stdout).strip())
             problems.append(f"删除本地 tag {tag} 失败：{details or '未知错误'}")
 
     files_restorable = True
@@ -689,7 +740,9 @@ def _rollback_release(
                 root, ["reset", "--hard", original_head], check=False
             )
             if reset_result.returncode != 0:
-                details = (reset_result.stderr or reset_result.stdout).strip()
+                details = _redact_text(
+                    (reset_result.stderr or reset_result.stdout).strip()
+                )
                 problems.append(f"git reset 回滚本地提交失败：{details or '未知错误'}")
                 files_restorable = False
 
