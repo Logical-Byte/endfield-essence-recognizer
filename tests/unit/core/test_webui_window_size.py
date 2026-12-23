@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from endfield_essence_recognizer.core import webui
+from endfield_essence_recognizer.core.path import get_webview_data_dir
 
 
 def _write_config(tmp_path: Path, data: dict) -> Path:
@@ -21,6 +22,15 @@ def _write_config(tmp_path: Path, data: dict) -> Path:
 def test_read_window_size_without_config_uses_default(tmp_path: Path):
     """配置文件不存在时使用默认尺寸，而不是抛异常。"""
     assert webui.read_window_size(tmp_path / "missing.json") == (1600, 900)
+
+
+def test_webview_start_options_enable_persistent_storage():
+    """桌面窗口必须关闭私有模式并使用固定存储目录，否则 localStorage 会丢失。"""
+    options = webui.get_webview_start_options(is_dev=False)
+
+    assert options["debug"] is False
+    assert options["private_mode"] is False
+    assert options["storage_path"] == str(get_webview_data_dir())
 
 
 def test_read_window_size_with_corrupt_json_uses_default(tmp_path: Path):

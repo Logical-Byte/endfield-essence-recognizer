@@ -3,7 +3,11 @@ from typing import cast
 import webview
 
 from endfield_essence_recognizer.core.config import get_server_config
-from endfield_essence_recognizer.core.webui import get_webview_title, read_window_size
+from endfield_essence_recognizer.core.webui import (
+    get_webview_start_options,
+    get_webview_title,
+    read_window_size,
+)
 from endfield_essence_recognizer.utils.log import logger
 
 server_config = get_server_config()
@@ -40,4 +44,4 @@ window.events.closing += _on_window_closing
 
 def start_pywebview():
     logger.info("正在启动 UI 界面...")
-    webview.start(debug=is_dev)
+    webview.start(**get_webview_start_options(is_dev))
