@@ -2,7 +2,8 @@ name: Build with PyInstaller and Release
 on:
   push:
     tags:
-      - "v*"
+      # 仅稳定版 vX.Y.Z 触发发布，预发布 tag 不自动构建
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 jobs:
