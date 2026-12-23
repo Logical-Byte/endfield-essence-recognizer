@@ -854,6 +854,41 @@
               </v-alert>
             </div>
           </v-expand-transition>
+
+          <v-divider class="my-4" />
+
+          <h2>点击基质后的等待时间</h2>
+          <v-alert border="start" class="mb-4" type="info" variant="tonal">
+            点击基质后等待信息面板加载，再截图识别。网络不佳或电脑性能受限导致识别错位时，可适当调大；默认
+            300 毫秒，范围 {{ SCAN_CLICK_DELAY_MIN_MS }}~{{ SCAN_CLICK_DELAY_MAX_MS }} 毫秒。
+            修改后从下一次扫描开始生效。
+          </v-alert>
+          <v-row align="center">
+            <v-col cols="12">
+              <div class="d-flex align-center flex-wrap ga-2">
+                <v-btn variant="tonal" @click="adjustScanClickDelay(-100)">-100</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelay(-50)">-50</v-btn>
+                <v-text-field
+                  class="mx-2"
+                  density="compact"
+                  hide-details
+                  label="当前值（可手动修改）"
+                  :max="SCAN_CLICK_DELAY_MAX_MS"
+                  :min="SCAN_CLICK_DELAY_MIN_MS"
+                  :model-value="scanClickDelayInput"
+                  style="max-width: 220px"
+                  suffix="ms"
+                  type="number"
+                  variant="outlined"
+                  @blur="commitScanClickDelay()"
+                  @update:model-value="onScanClickDelayInput"
+                />
+                <v-btn variant="tonal" @click="adjustScanClickDelay(50)">+50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelay(100)">+100</v-btn>
+                <v-btn variant="text" @click="resetScanClickDelay">恢复默认</v-btn>
+              </div>
+            </v-col>
+          </v-row>
         </v-expansion-panel-text>
       </v-expansion-panel>
 
@@ -1358,7 +1393,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
@@ -1436,6 +1471,11 @@ function newCustomStat(): CustomStat {
 type TreasureMatchMode = 'only' | 'all' | 'any' | 'sum'
 type SumMode = 'level' | 'weighted' | 'grease'
 
+const SCAN_CLICK_DELAY_DEFAULT_MS = 300
+const SCAN_CLICK_DELAY_MIN_MS = 0
+const SCAN_CLICK_DELAY_MAX_MS = 5000
+const SCAN_CLICK_DELAY_DEBOUNCE_MS = 500
+
 const selectedWeaponIds = ref<string[]>([])
 const treasureEssenceStats = ref<CustomStat[]>([])
 const treasureAction = ref('lock')
@@ -1443,6 +1483,11 @@ const trashAction = ref('unlock')
 const nonFiveStarBehavior = ref('process')
 const autoPageFlip = ref(true)
 const fixGridRowOffsetAfterPageFlip = ref(true)
+/** 输入框里正在编辑的值，可能尚未提交 */
+const scanClickDelayInput = ref<number | string>(SCAN_CLICK_DELAY_DEFAULT_MS)
+/** 已提交、参与自动保存的值 */
+const scanClickDelayMs = ref(SCAN_CLICK_DELAY_DEFAULT_MS)
+let scanClickDelayCommitTimer: ReturnType<typeof setTimeout> | null = null
 const skipLockedEssence = ref(false)
 const skipDeprecatedEssence = ref(false)
 const highLevelTreasureEnabled = ref(false)
@@ -1786,6 +1831,60 @@ async function previewSound(event: SoundEvent, sound: string) {
   }
 }
 
+function clearScanClickDelayCommitTimer() {
+  if (scanClickDelayCommitTimer !== null) {
+    clearTimeout(scanClickDelayCommitTimer)
+    scanClickDelayCommitTimer = null
+  }
+}
+
+/** 提交当前输入值；非法输入回退到已保存值，越界值收敛到允许范围。 */
+function commitScanClickDelay(value: number | string = scanClickDelayInput.value) {
+  clearScanClickDelayCommitTimer()
+  const next = clampNumber(
+    value,
+    SCAN_CLICK_DELAY_MIN_MS,
+    SCAN_CLICK_DELAY_MAX_MS,
+    scanClickDelayMs.value,
+  )
+  scanClickDelayInput.value = next
+  scanClickDelayMs.value = next
+}
+
+function onScanClickDelayInput(value: string | number | null) {
+  scanClickDelayInput.value = value ?? ''
+  clearScanClickDelayCommitTimer()
+  // 手动输入时防抖，避免每敲一位就保存一次并刷屏后端访问日志。
+  scanClickDelayCommitTimer = setTimeout(() => {
+    scanClickDelayCommitTimer = null
+    commitScanClickDelay()
+  }, SCAN_CLICK_DELAY_DEBOUNCE_MS)
+}
+
+function adjustScanClickDelay(delta: number) {
+  const current = clampNumber(
+    scanClickDelayInput.value,
+    SCAN_CLICK_DELAY_MIN_MS,
+    SCAN_CLICK_DELAY_MAX_MS,
+    scanClickDelayMs.value,
+  )
+  commitScanClickDelay(current + delta)
+}
+
+function resetScanClickDelay() {
+  commitScanClickDelay(SCAN_CLICK_DELAY_DEFAULT_MS)
+}
+
+onUnmounted(() => {
+  // 防抖等待期间离开页面时补提交，避免刚输入的值丢失。
+  if (scanClickDelayCommitTimer === null) return
+  const previous = scanClickDelayMs.value
+  commitScanClickDelay()
+  if (scanClickDelayMs.value !== previous) {
+    void postConfig()
+  }
+})
+
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
@@ -1798,6 +1897,7 @@ const config = computed(() => {
     non_five_star_behavior: nonFiveStarBehavior.value,
     auto_page_flip: autoPageFlip.value,
     fix_grid_row_offset_after_page_flip: fixGridRowOffsetAfterPageFlip.value,
+    scan_click_delay_ms: scanClickDelayMs.value,
     skip_locked_essence: skipLockedEssence.value,
     skip_deprecated_essence: skipDeprecatedEssence.value,
     // window_last_* 由程序在退出时写入，客户端不提交，避免用加载时的旧值覆盖新尺寸
@@ -1894,6 +1994,7 @@ async function getConfig() {
     non_five_star_behavior,
     auto_page_flip,
     fix_grid_row_offset_after_page_flip,
+    scan_click_delay_ms,
     skip_locked_essence,
     skip_deprecated_essence,
     window_size_mode,
@@ -1959,6 +2060,13 @@ async function getConfig() {
   nonFiveStarBehavior.value = non_five_star_behavior || 'process'
   autoPageFlip.value = auto_page_flip !== undefined ? auto_page_flip : true
   fixGridRowOffsetAfterPageFlip.value = fix_grid_row_offset_after_page_flip !== false
+  scanClickDelayMs.value = clampNumber(
+    scan_click_delay_ms ?? SCAN_CLICK_DELAY_DEFAULT_MS,
+    SCAN_CLICK_DELAY_MIN_MS,
+    SCAN_CLICK_DELAY_MAX_MS,
+    SCAN_CLICK_DELAY_DEFAULT_MS,
+  )
+  scanClickDelayInput.value = scanClickDelayMs.value
   skipLockedEssence.value = skip_locked_essence === true
   skipDeprecatedEssence.value = skip_deprecated_essence === true
   windowSizeMode.value =
