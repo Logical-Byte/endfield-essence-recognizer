@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import importlib.resources
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import cv2
+import numpy as np
 
 from endfield_essence_recognizer.core.layout.base import Point
 from endfield_essence_recognizer.utils.image import load_image, to_gray_image
@@ -44,6 +45,20 @@ class SkipMarkerLabel(StrEnum):
 
     DEPRECATED = "已弃用"
     """弃用 = 作为养成材料。"""
+
+
+class MarkerLocation(NamedTuple):
+    """整帧定位到的一个角标（仅调试可视化使用）。
+
+    ``x``/``y`` 是角标模板左上角，``width``/``height`` 是模板尺寸，均为逻辑像素。
+    """
+
+    label: SkipMarkerLabel
+    score: float
+    x: int
+    y: int
+    width: int
+    height: int
 
 
 #: 卡片状态标记模板（均从 2560x1080 截图裁出，20x20）。
@@ -75,6 +90,30 @@ _HIGH_THRESHOLD = 0.45
 
 #: 越界格（翻页后顶部被裁切的半张卡片）的分数，即"无法判断"。
 _UNDETERMINED_SCORE = -1.0
+
+#: 角标模板左上角相对格子点击坐标的实测偏移。
+#: 逐格搜索窗是围绕该位置留余量得到的；调试可视化用它把整帧定位到的角标
+#: 反推回"卡片中心"，再与配置网格比较，见 ``SkipMarkerDetector.locate_markers``。
+_MARKER_TOP_LEFT_DX = -68
+_MARKER_TOP_LEFT_DY = 47
+
+#: 整帧定位（仅调试可视化）的匹配阈值。实测真角标 0.89~0.97，错位时噪声峰值
+#: 约 0.71；锁定角标历史最低 0.819，取 0.80 留余量。
+_LOCATE_THRESHOLD = 0.80
+
+#: 整帧定位的非极大值抑制间距。模板 20x20，邻格角标间距约 155px。
+_LOCATE_NMS_DISTANCE = 25
+
+
+def marker_search_window(center: Point) -> tuple[int, int, int, int]:
+    """返回以格子点击坐标为准的角标搜索窗 ``(x0, y0, x1, y1)``。
+
+    坐标为逻辑像素，右/下边界不含（与图像切片语义一致）。调用方与调试
+    查看器应使用同一个窗口定义，避免两边各自维护偏移常量。
+    """
+    x0 = center.x + _SEARCH_OFFSET_X
+    y0 = center.y + _SEARCH_OFFSET_Y
+    return x0, y0, x0 + _SEARCH_WIDTH, y0 + _SEARCH_HEIGHT
 
 
 class SkipMarkerDetector:
@@ -154,17 +193,11 @@ class SkipMarkerDetector:
         Returns:
             没有任何模板可比（未加载或搜索窗越界）时返回 ``(None, _UNDETERMINED_SCORE)``。
         """
-        x0 = center.x + _SEARCH_OFFSET_X
-        y0 = center.y + _SEARCH_OFFSET_Y
+        x0, y0, x1, y1 = marker_search_window(center)
         # 负索引会从图像末尾反向切片，取到无关像素；必须显式拒绝越界窗口
-        if (
-            x0 < 0
-            or y0 < 0
-            or x0 + _SEARCH_WIDTH > frame.shape[1]
-            or y0 + _SEARCH_HEIGHT > frame.shape[0]
-        ):
+        if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
             return None, _UNDETERMINED_SCORE
-        patch = frame[y0 : y0 + _SEARCH_HEIGHT, x0 : x0 + _SEARCH_WIDTH]
+        patch = frame[y0:y1, x0:x1]
 
         best_label: SkipMarkerLabel | None = None
         best_score = _UNDETERMINED_SCORE
@@ -213,3 +246,95 @@ class SkipMarkerDetector:
                 if label is not None and score >= _HIGH_THRESHOLD:
                     marked[(row, col)] = label
         return marked
+
+    def locate_markers(
+        self,
+        frame: MatLike,
+        *,
+        region: tuple[int, int, int, int] | None = None,
+        threshold: float = _LOCATE_THRESHOLD,
+    ) -> list[MarkerLocation]:
+        """在整帧中定位所有角标（仅用于调试可视化，不参与正式跳过判定）。
+
+        与 :meth:`find_marked_cells` 只检查"点击坐标附近的小搜索窗"不同，这里在
+        较大的区域里直接做整页模板匹配，用于和配置网格对照、暴露网格错位。
+        因为模板信号（真角标 ≥0.89）与错位噪声（约 0.71）有明显空档，这里使用
+        更高的阈值过滤噪声，再做一次非极大值抑制去掉同一角标的相邻峰。
+
+        Args:
+            frame: 整页截图（灰度或彩色均可）。
+            region: 搜索区域 ``(x0, y0, x1, y1)``（右/下边界不含），越界部分
+                会被裁剪；``None`` 表示整帧。
+            threshold: 模板匹配阈值，默认 ``_LOCATE_THRESHOLD``。
+
+        Returns:
+            按 ``y`` 再按 ``x`` 升序排列的角标位置；模板未加载或区域无效时返回
+            空列表。
+        """
+        if not self._templates:
+            return []
+
+        gray = to_gray_image(frame)
+        frame_height, frame_width = gray.shape[:2]
+        if region is None:
+            x0, y0, x1, y1 = 0, 0, frame_width, frame_height
+        else:
+            x0, y0, x1, y1 = region
+        x0 = max(0, x0)
+        y0 = max(0, y0)
+        x1 = min(frame_width, x1)
+        y1 = min(frame_height, y1)
+        if x1 <= x0 or y1 <= y0:
+            return []
+        search_area = gray[y0:y1, x0:x1]
+
+        # (score, x, y, label, width, height)
+        candidates: list[tuple[float, int, int, SkipMarkerLabel, int, int]] = []
+        for label, template in self._templates:
+            template_height, template_width = template.shape[:2]
+            if (
+                search_area.shape[0] < template_height
+                or search_area.shape[1] < template_width
+            ):
+                continue
+            result = cv2.matchTemplate(search_area, template, cv2.TM_CCOEFF_NORMED)
+            match_rows, match_cols = np.where(result >= threshold)
+            for row_index, col_index in zip(
+                match_rows.tolist(), match_cols.tolist(), strict=True
+            ):
+                candidates.append(
+                    (
+                        float(result[row_index, col_index]),
+                        x0 + col_index,
+                        y0 + row_index,
+                        label,
+                        template_width,
+                        template_height,
+                    )
+                )
+
+        # 同一角标会在相邻位置产生多个高分峰；按分数从高到低保留，再做 NMS。
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        selected: list[tuple[float, int, int, SkipMarkerLabel, int, int]] = []
+        for candidate in candidates:
+            _score, left, top, _label, _width, _height = candidate
+            if any(
+                abs(left - other_left) < _LOCATE_NMS_DISTANCE
+                and abs(top - other_top) < _LOCATE_NMS_DISTANCE
+                for _s, other_left, other_top, _l, _w, _h in selected
+            ):
+                continue
+            selected.append(candidate)
+
+        selected.sort(key=lambda item: (item[2], item[1]))
+        return [
+            MarkerLocation(
+                label=label,
+                score=score,
+                x=left,
+                y=top,
+                width=width,
+                height=height,
+            )
+            for score, left, top, label, width, height in selected
+        ]

@@ -138,6 +138,7 @@ class AttributeLevelRecognizer:
         self,
         image: MatLike,
         resolution_profile: ResolutionProfile,
+        debug_out: list[dict[str, object]] | None = None,
     ) -> list[int | None]:
         """
         依次识别三行词条的等级，三行共用同一份亮度图。
@@ -148,6 +149,8 @@ class AttributeLevelRecognizer:
         Args:
             image: 全局图像（客户区截图）。
             resolution_profile: 当前分辨率的布局配置。
+            debug_out: 调试用输出列表；传入时每行追加一份采样点/亮度明细。
+                正式识别路径不传，不产生额外对象分配。
 
         Returns:
             三个等级 (1-6) 或 None 的列表，按属性索引排列；图像尺寸不足以覆盖等级
@@ -159,7 +162,11 @@ class AttributeLevelRecognizer:
         brightness_map, map_origin = built
         return [
             self._recognize_level_from_map(
-                stat_index, resolution_profile, brightness_map, map_origin
+                stat_index,
+                resolution_profile,
+                brightness_map,
+                map_origin,
+                debug_out,
             )
             for stat_index in range(len(resolution_profile.STATS_LEVEL_ICON_POINTS))
         ]
@@ -203,6 +210,7 @@ class AttributeLevelRecognizer:
         resolution_profile: ResolutionProfile,
         brightness_map: MatLike,
         map_origin: Point,
+        debug_out: list[dict[str, object]] | None = None,
     ) -> int | None:
         """
         在已算好的亮度图上识别一行词条的等级。
@@ -212,6 +220,7 @@ class AttributeLevelRecognizer:
             resolution_profile: 当前分辨率的布局配置，提供等级图标标称坐标。
             brightness_map: `_level_brightness_map` 得到的亮度图。
             map_origin: `brightness_map` 左上角在整帧中的坐标。
+            debug_out: 调试用输出列表；传入时追加本行采样明细。
 
         Returns:
             等级 (1-6) 或 None（识别失败）。
@@ -238,11 +247,11 @@ class AttributeLevelRecognizer:
             row_max * self.profile.relative_threshold,
         )
 
+        active_flags = [brightness > threshold for _, brightness in found]
         active_count = 0
-        for nominal_point, (found_point, brightness) in zip(
-            icon_points, found, strict=True
+        for nominal_point, (found_point, brightness), is_active in zip(
+            icon_points, found, active_flags, strict=True
         ):
-            is_active = brightness > threshold
             logger.trace(
                 f"{self}属性 {stat_index} 标称点 "
                 f"({nominal_point.x + map_origin.x}, {nominal_point.y + map_origin.y}) → "
@@ -255,6 +264,50 @@ class AttributeLevelRecognizer:
             else:
                 # 假设白色图标是连续的，遇到暗色后停止计数
                 break
+
+        if debug_out is not None:
+            search_dx = self.profile.search_dx
+            search_dy = self.profile.search_dy
+            points: list[dict[str, object]] = []
+            for index, (nominal_point, (found_point, brightness)) in enumerate(
+                zip(icon_points, found, strict=True)
+            ):
+                nominal_x = nominal_point.x + map_origin.x
+                nominal_y = nominal_point.y + map_origin.y
+                points.append(
+                    {
+                        "index": index,
+                        "nominal": {"x": nominal_x, "y": nominal_y},
+                        "sampled": {
+                            "x": found_point.x + map_origin.x,
+                            "y": found_point.y + map_origin.y,
+                        },
+                        "brightness": round(float(brightness), 2),
+                        "active": active_flags[index],
+                        "counted": index < active_count,
+                        "search_region": {
+                            "x0": nominal_x - search_dx,
+                            "y0": nominal_y - search_dy,
+                            "x1": nominal_x + search_dx + 1,
+                            "y1": nominal_y + search_dy + 1,
+                        },
+                    }
+                )
+            debug_out.append(
+                {
+                    "slot": stat_index,
+                    "level": active_count if active_count > 0 else None,
+                    "active_count": active_count,
+                    "row_max": round(float(row_max), 2),
+                    "threshold": round(float(threshold), 2),
+                    "search_dx": search_dx,
+                    "search_dy": search_dy,
+                    "sample_radius": self.profile.brightness_profile.sample_radius,
+                    "absolute_threshold": (self.profile.brightness_profile.threshold),
+                    "relative_threshold": self.profile.relative_threshold,
+                    "points": points,
+                }
+            )
 
         # 根据激活图标数量返回等级
         if active_count > 0:

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EER 可视化调试回放</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>EER 可视化调试</h1>
+      <span id="traceMeta" class="muted">加载中……</span>
+    </div>
+    <div class="top-controls">
+      <label class="control">跳转
+        <select id="pageJump" title="选择一个页面并跳到该页第一帧"></select>
+      </label>
+      <label class="control">筛选
+        <select id="filterSelect" title="筛选事件类型">
+          <option value="all">全部事件</option>
+          <option value="key">关键事件（页面/翻页/对齐）</option>
+          <option value="scroll">翻页与对齐</option>
+          <option value="cells">逐格点击/识别/判定</option>
+        </select>
+      </label>
+      <button id="prevBtn" type="button" class="nav-btn" title="上一事件（←）">← 上一事件</button>
+      <button id="nextBtn" type="button" class="nav-btn" title="下一事件（→）">下一事件 →</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="panel-caption">事件时间线</span>
+        <span id="eventCount" class="muted"></span>
+      </div>
+      <div id="eventList" class="event-list"></div>
+    </aside>
+
+    <section class="viewport">
+      <div class="toolbar">
+        <div class="layers">
+          <span class="panel-caption">叠加层</span>
+          <label><input id="toggleOverlay" type="checkbox" checked> 显示叠加</label>
+          <label><input id="layerGrid" type="checkbox" checked> 网格</label>
+          <label><input id="layerMarker" type="checkbox" checked> 角标检测</label>
+          <label><input id="layerRecognition" type="checkbox" checked> 识别区域</label>
+          <label><input id="layerLevel" type="checkbox" checked> 等级亮点</label>
+          <label><input id="layerSkip" type="checkbox" checked> 跳过标记</label>
+          <label><input id="layerDecision" type="checkbox" checked> 判定</label>
+          <label><input id="layerScroll" type="checkbox" checked> 翻页/对齐</label>
+        </div>
+      </div>
+      <div id="eventTitle" class="event-title">等待加载……</div>
+      <div id="markerDiagnostic" class="diagnostic-line" hidden></div>
+      <div id="stageWrap" class="stage-wrap">
+        <div id="stage" class="stage" hidden>
+          <img id="frameImage" alt="扫描帧">
+          <svg id="overlay" class="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+        <div id="noFrame" class="empty">这个事件没有可显示的画面</div>
+      </div>
+      <div id="tooltip" class="tooltip" hidden></div>
+    </section>
+
+    <aside class="details-panel">
+      <div class="panel-caption">事件详情</div>
+      <div id="details" class="details"></div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

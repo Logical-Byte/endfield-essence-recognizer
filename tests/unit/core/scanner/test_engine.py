@@ -1318,3 +1318,230 @@ def test_skip_marked_draggable_detects_once_per_page_and_after_overscroll(
     detector = mock_scanner_context.skip_marker_detector
     # 第 1 页 1 次 + 第 2 页 1 次 + 过冲微调后重测 1 次 + 第 3 页（末页）1 次
     assert detector.find_marked_cells.call_count == 4
+
+
+def test_recognize_essence_emits_debug_payload(mock_scanner_context, mock_profile):
+    """启用调试回调时会带出属性/稀有度/按钮分数与区域，且不增加截图次数。"""
+    from endfield_essence_recognizer.core.scanner.engine import recognize_essence
+
+    mock_profile.RARITY_ROI = Region(Point(1468, 78), Point(1472, 82))
+    image_source = MagicMock()
+    image_source.screenshot.return_value = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    image_source.get_client_size.return_value = mock_profile.RESOLUTION
+
+    calls = []
+
+    def emit(kind, data, frame):
+        calls.append((kind, data, frame))
+
+    def fake_recognize_levels(image, profile, debug_out=None):
+        if debug_out is not None:
+            debug_out.append(
+                {
+                    "slot": 0,
+                    "level": 1,
+                    "active_count": 1,
+                    "row_max": 253.3,
+                    "threshold": 202.6,
+                    "points": [
+                        {
+                            "index": 0,
+                            "nominal": {"x": 2143, "y": 399},
+                            "sampled": {"x": 2143, "y": 401},
+                            "brightness": 253.3,
+                            "active": True,
+                            "counted": True,
+                        }
+                    ],
+                }
+            )
+        return [1, 2, 3]
+
+    mock_scanner_context.attr_level_recognizer.recognize_levels.side_effect = (
+        fake_recognize_levels
+    )
+
+    result = recognize_essence(
+        image_source,
+        mock_scanner_context,
+        mock_profile,
+        debug_emit=emit,
+    )
+
+    assert len(calls) == 1
+    kind, payload, frame = calls[0]
+    assert kind == "recognition"
+    assert frame.shape == (1080, 1920, 3)
+    assert payload["essence"] == result
+    assert [attr["stat_id"] for attr in payload["attributes"]] == ["atk"] * 3
+    assert payload["attributes"][0]["roi"] == {
+        "x0": 1508,
+        "y0": 358,
+        "x1": 1700,
+        "y1": 390,
+    }
+    assert payload["attributes"][0]["score"] == 0.9
+    assert payload["attributes"][0]["level"] == 1
+    assert payload["level_detection"]["rows"][0]["slot"] == 0
+    assert payload["level_detection"]["rows"][0]["points"][0] == {
+        "index": 0,
+        "nominal": {"x": 2143, "y": 399},
+        "sampled": {"x": 2143, "y": 401},
+        "brightness": 253.3,
+        "active": True,
+        "counted": True,
+    }
+    assert payload["rarity_result"]["label"] == "other"
+    assert payload["rarity_result"]["score"] == 0.9
+    assert payload["rarity_result"]["roi"] == {
+        "x0": 1468,
+        "y0": 78,
+        "x1": 1472,
+        "y1": 82,
+    }
+    assert payload["lock_result"]["label"] == "未锁定"
+    assert payload["abandon_result"]["label"] == "未弃用"
+    assert image_source.screenshot.call_count == 1
+
+
+def test_draggable_engine_emits_debug_events(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """自动翻页时，调试接收器能看到页面、翻页与末页跳过行事件。"""
+
+    class Sink:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, kind, data=None, frame=None):
+            self.events.append((kind, data or {}, frame))
+
+    setting = UserSetting(
+        auto_page_flip=True,
+        fix_grid_row_offset_after_page_flip=False,
+    )
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = Sink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    monkeypatch.setattr(engine, "_scan_current_page", MagicMock())
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(800, False), (100, True)]),
+    )
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    kinds = [kind for kind, _data, _frame in sink.events]
+    assert kinds[0] == "scan_start"
+    assert kinds[-1] == "scan_end"
+    assert kinds.count("page_start") == 3
+    assert kinds.count("scroll_start") == 2
+    assert kinds.count("scroll_after") == 2
+    assert kinds.count("row_alignment") == 1
+    assert kinds.count("first_row_check") == 1
+    assert kinds.count("last_page_skip_rows") == 1
+
+    page_starts = [data for kind, data, _frame in sink.events if kind == "page_start"]
+    assert [data["page"] for data in page_starts] == [1, 2, 3]
+    assert [data["is_last_page"] for data in page_starts] == [False, False, True]
+    for kind, _data, frame in sink.events:
+        if kind == "page_start":
+            assert frame is not None
+            assert frame.shape == (1080, 1920, 3)
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert [data["page"] for data in scroll_after] == [2, 3]
+    assert [data["is_last_page"] for data in scroll_after] == [False, True]
+    assert all(
+        data["reason"] == "disabled_by_setting"
+        for kind, data, _frame in sink.events
+        if kind == "row_alignment"
+    )
+
+
+def test_progressive_drag_captures_frame_before_extra_scroll(
+    mock_scanner_context, mock_profile
+):
+    """额外滚动前要留下中间帧，供区分原始拖动与额外拖动各造成了多少位移。"""
+
+    class Sink:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, kind, data=None, frame=None):
+            self.events.append((kind, data or {}, frame))
+
+    class FakeWindowActions:
+        def __init__(self):
+            self.calls = 0
+
+        def progressive_drag(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return 153, True
+            return kwargs.get("max_drag", 0), False
+
+        def wait(self, _seconds):
+            pass
+
+    sink = Sink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(1920, 1080),
+        window_actions=FakeWindowActions(),
+        user_setting_manager=MagicMock(),
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    distance, is_last_page = engine._progressive_drag(
+        Point(750, 870),
+        Point(750, 50),
+        None,
+        threading.Event(),
+        step=50,
+        max_drag=820,
+        row_height=155,
+        page=5,
+    )
+
+    assert distance == 308
+    assert is_last_page is True
+    extra = [
+        (kind, data, frame)
+        for kind, data, frame in sink.events
+        if kind == "scroll_extra_row"
+    ]
+    assert len(extra) == 1
+    _kind, data, frame = extra[0]
+    assert data["page"] == 5
+    assert data["raw_distance"] == 153
+    assert data["extra_drag"] == 155
+    assert frame is not None
+    assert frame.shape == (1080, 1920, 3)
+
+    kinds = [kind for kind, _data, _frame in sink.events]
+    assert kinds.index("scroll_extra_row") < kinds.index("scroll_end")

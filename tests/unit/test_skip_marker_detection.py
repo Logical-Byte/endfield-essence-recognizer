@@ -17,6 +17,8 @@
 3. ``TestRealScreenshots``
    对两张 2560x1080 实测截图做验证：角标位置稳定性、精确率 / 召回率、
    无标记页面的零误报。截图随仓库分发，CI 中同样执行。
+4. 调试可视化用例
+   整帧定位实测角标、反推配置网格偏移，以及网格错位时搜索窗漏检的对照。
 
 实测依据（2560x1080，test_a 有 57 格锁定 + 3 格弃用 / test_b 无任何标记）
 ---------------------------------------------------------------------
@@ -37,6 +39,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -49,6 +52,9 @@ from endfield_essence_recognizer.core.recognition.tasks import (
 )
 from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
     _HIGH_THRESHOLD,
+    _LOCATE_THRESHOLD,
+    _MARKER_TOP_LEFT_DX,
+    _MARKER_TOP_LEFT_DY,
     _SEARCH_HEIGHT,
     _SEARCH_OFFSET_X,
     _SEARCH_OFFSET_Y,
@@ -56,6 +62,7 @@ from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
     _UNDETERMINED_SCORE,
     SkipMarkerDetector,
     SkipMarkerLabel,
+    marker_search_window,
 )
 from endfield_essence_recognizer.core.window.scaling import compute_logical_size
 
@@ -303,6 +310,15 @@ class TestMarkerGeometry:
         if len(rows) >= 2:
             assert round(rows[1] - rows[0]) == 155
 
+    def test_marker_search_window_matches_constants(self) -> None:
+        center = Point(133, 202)
+        assert marker_search_window(center) == (
+            center.x + _SEARCH_OFFSET_X,
+            center.y + _SEARCH_OFFSET_Y,
+            center.x + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+            center.y + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+        )
+
 
 # ---------------------------------------------------------------------------
 # 2. 检测器机制（合成图）
@@ -314,11 +330,19 @@ def _synthetic_page(
     marked: set[tuple[int, int]],
     template: np.ndarray,
     base: np.ndarray | None = None,
+    marker_offset_x: int = _SEARCH_OFFSET_X,
+    marker_offset_y: int = _SEARCH_OFFSET_Y,
+    marker_shift_y: int = 0,
+    card_shift_y: int = 0,
 ) -> np.ndarray:
     """构造合成截图：在指定格子的搜索窗内贴上角标。
 
     背景取"卡片亮 + 间隙暗"的棋盘格并叠加轻微渐变，避免整片纯色区域
     让归一化相关系数失去意义。``base`` 用于在同一张图上叠加第二种角标。
+
+    默认把角标贴在搜索窗左上角（最不利位置）；调试可视化相关的用例可以传入
+    实测偏移 ``_MARKER_TOP_LEFT_DX/_DY``、``marker_shift_y`` 与 ``card_shift_y``，
+    模拟整页行错位（卡片与角标一起下移，避免后绘制的下一行卡片覆盖角标）。
     """
     width, height = profile.RESOLUTION
     rows = len(profile.essence_icon_y_list)
@@ -332,7 +356,7 @@ def _synthetic_page(
             center_x = profile.essence_icon_x_list[col]
             center_y = profile.essence_icon_y_list[row]
             card_x0 = center_x - 72
-            card_y0 = center_y - 72
+            card_y0 = center_y + card_shift_y - 72
             card = np.full(
                 (MEASURED_CARD_SIZE, MEASURED_CARD_SIZE), 235, dtype=np.uint8
             )
@@ -344,13 +368,28 @@ def _synthetic_page(
             ] = card
 
             if (row, col) in marked:
-                # 贴在搜索窗的左上角：这是最不利的位置（窗口余量最小）
-                x0 = center_x + _SEARCH_OFFSET_X
-                y0 = center_y + _SEARCH_OFFSET_Y
+                # 默认贴在搜索窗的左上角：这是最不利的位置（窗口余量最小）
+                x0 = center_x + marker_offset_x
+                y0 = center_y + marker_offset_y + marker_shift_y
                 page[y0 : y0 + template.shape[0], x0 : x0 + template.shape[1]] = (
                     template
                 )
     return page
+
+
+def _stamp_marker(
+    page: np.ndarray,
+    profile: SimpleNamespace,
+    row: int,
+    col: int,
+    template: np.ndarray,
+    *,
+    shift_y: int = 0,
+) -> None:
+    """把角标贴到实测位置（或再整体下移 ``shift_y``），用于整帧调试定位用例。"""
+    x0 = profile.essence_icon_x_list[col] + _MARKER_TOP_LEFT_DX
+    y0 = profile.essence_icon_y_list[row] + _MARKER_TOP_LEFT_DY + shift_y
+    page[y0 : y0 + template.shape[0], x0 : x0 + template.shape[1]] = template
 
 
 def _template_array(relative: Path) -> np.ndarray:
@@ -571,6 +610,185 @@ class TestSkipMarkerDetector:
         failing.load_templates()
 
         assert not failing.loaded
+
+
+def test_debug_scan_emits_windows_and_scores(detector: SkipMarkerDetector) -> None:
+    """调试路径要为每格发出搜索窗和两类模板分数，且与正式跳过结果一致。"""
+    from endfield_essence_recognizer.core.scanner.engine import detect_skipped_cells
+    from endfield_essence_recognizer.schemas.user_setting import UserSetting
+
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(profile, {(0, 0), (1, 2)}, _delete_template())
+
+    class _FrameSource:
+        def screenshot(self):
+            return page
+
+    events: list[tuple[str, dict[str, object], object | None]] = []
+    skipped = detect_skipped_cells(
+        _FrameSource(),
+        SimpleNamespace(skip_marker_detector=detector),
+        profile,
+        UserSetting(
+            skip_locked_essence=True,
+            skip_deprecated_essence=True,
+        ),
+        debug_emit=lambda kind, data, frame: events.append((kind, data, frame)),
+        page=3,
+        reason="page_start",
+    )
+
+    assert skipped == {
+        (0, 0): SkipMarkerLabel.DEPRECATED,
+        (1, 2): SkipMarkerLabel.DEPRECATED,
+    }
+    assert len(events) == 1
+    kind, data, frame = events[0]
+    assert kind == "skip_marker_scan"
+    assert frame is page
+    assert data["page"] == 3
+    assert data["reason"] == "page_start"
+    assert data["threshold"] == _HIGH_THRESHOLD
+    assert data["marked_count"] == 2
+    assert data["enabled_labels"] == ["已锁定", "已弃用"]
+
+    cells = data["cells"]
+    assert isinstance(cells, list)
+    assert len(cells) == 6
+
+    hit = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 0))
+    assert hit["skipped"] is True
+    assert hit["label"] == "已弃用"
+    assert hit["window"] == {
+        "x0": 90 + _SEARCH_OFFSET_X,
+        "y0": 93 + _SEARCH_OFFSET_Y,
+        "x1": 90 + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+        "y1": 93 + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+    }
+    assert hit["deprecated_score"] >= _HIGH_THRESHOLD
+
+    clean = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 1))
+    assert clean["skipped"] is False
+    assert clean["label"] is None
+    assert clean["lock_score"] < _HIGH_THRESHOLD
+    assert clean["deprecated_score"] < _HIGH_THRESHOLD
+
+
+def test_locate_markers_finds_actual_positions(detector: SkipMarkerDetector) -> None:
+    """整帧定位要能找到实测偏移处的两类角标，坐标/类型/尺寸都正确。"""
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(profile, set(), _delete_template())
+    _stamp_marker(page, profile, 0, 0, _lock_template())
+    _stamp_marker(page, profile, 1, 2, _delete_template())
+
+    located = detector.locate_markers(page)
+
+    expected = [
+        (
+            SkipMarkerLabel.LOCKED,
+            profile.essence_icon_x_list[0] + _MARKER_TOP_LEFT_DX,
+            profile.essence_icon_y_list[0] + _MARKER_TOP_LEFT_DY,
+        ),
+        (
+            SkipMarkerLabel.DEPRECATED,
+            profile.essence_icon_x_list[2] + _MARKER_TOP_LEFT_DX,
+            profile.essence_icon_y_list[1] + _MARKER_TOP_LEFT_DY,
+        ),
+    ]
+    assert len(located) == len(expected)
+    for location, (label, x, y) in zip(located, expected, strict=True):
+        assert location.label is label
+        assert (location.x, location.y) == (x, y)
+        assert (location.width, location.height) == (20, 20)
+        assert location.score >= _LOCATE_THRESHOLD
+
+
+def test_debug_scan_reports_actual_markers_and_grid_offset(
+    detector: SkipMarkerDetector,
+) -> None:
+    """网格整体错位时，搜索窗会漏检；实测角标要能反推出偏移量供查看器告警。"""
+    from endfield_essence_recognizer.core.scanner.engine import detect_skipped_cells
+    from endfield_essence_recognizer.schemas.user_setting import UserSetting
+
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(
+        profile,
+        {(0, 0), (1, 2)},
+        _delete_template(),
+        marker_offset_x=_MARKER_TOP_LEFT_DX,
+        marker_offset_y=_MARKER_TOP_LEFT_DY,
+        marker_shift_y=50,
+        card_shift_y=50,
+    )
+    # 再在顶部残留行贴一个角标：它不属于配置网格，只应叠加显示，不能参与偏移统计。
+    page[5:25, 22:42] = _delete_template()
+
+    class _FrameSource:
+        def screenshot(self):
+            return page
+
+    events: list[tuple[str, dict[str, object], object | None]] = []
+    skipped = detect_skipped_cells(
+        _FrameSource(),
+        SimpleNamespace(skip_marker_detector=detector),
+        profile,
+        UserSetting(
+            skip_locked_essence=True,
+            skip_deprecated_essence=True,
+        ),
+        debug_emit=lambda kind, data, frame: events.append((kind, data, frame)),
+        page=1,
+        reason="page_start",
+    )
+
+    assert skipped == {}, "角标整体下移 50px 后应完全落在搜索窗外"
+    assert len(events) == 1
+    kind, data, frame = events[0]
+    assert kind == "skip_marker_scan"
+    assert frame is page
+    assert data["marked_count"] == 0
+    assert data["actual_marker_count"] == 3
+    assert data["marker_grid_offset"] == {
+        "x": 0,
+        "y": 50,
+        "samples": 2,
+        "x_min": 0,
+        "x_max": 0,
+        "y_min": 50,
+        "y_max": 50,
+    }
+
+    markers = data["actual_markers"]
+    assert isinstance(markers, list)
+    assert len(markers) == 3
+    outside, first, second = markers
+    assert (outside["row"], outside["col"], outside["offset"]) == (None, None, None)
+    assert outside["inferred_center"] == {"x": 90, "y": 5 - _MARKER_TOP_LEFT_DY}
+    assert (first["row"], first["col"]) == (0, 0)
+    assert (second["row"], second["col"]) == (1, 2)
+    assert first["offset"] == {"x": 0, "y": 50}
+    assert second["offset"] == {"x": 0, "y": 50}
+    assert first["label"] == "已弃用"
+    assert first["bbox"] == {
+        "x0": 90 + _MARKER_TOP_LEFT_DX,
+        "y0": 93 + _MARKER_TOP_LEFT_DY + 50,
+        "x1": 90 + _MARKER_TOP_LEFT_DX + 20,
+        "y1": 93 + _MARKER_TOP_LEFT_DY + 50 + 20,
+    }
+    assert first["inferred_center"] == {"x": 90, "y": 93 + 50}
+    assert first["score"] >= _LOCATE_THRESHOLD
 
 
 # ---------------------------------------------------------------------------
