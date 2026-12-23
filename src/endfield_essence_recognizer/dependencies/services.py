@@ -3,6 +3,7 @@ from functools import lru_cache
 from fastapi import Depends
 
 from endfield_essence_recognizer.core.path import get_root_dir
+from endfield_essence_recognizer.core.window import WindowManager
 from endfield_essence_recognizer.game_data.static_game_data import StaticGameData
 from endfield_essence_recognizer.services.audio_service import (
     AudioService,
@@ -50,11 +51,13 @@ def get_system_service() -> SystemService:
     return SystemService(scanner_service=get_scanner_service())
 
 
-def get_screenshot_service() -> ScreenshotService:
+def get_screenshot_service(
+    window_manager: WindowManager = Depends(get_game_window_manager),
+) -> ScreenshotService:
     """
     Get a ScreenshotService for the current request's game window source.
     """
-    return ScreenshotService(get_game_window_manager())
+    return ScreenshotService(window_manager)
 
 
 @lru_cache
