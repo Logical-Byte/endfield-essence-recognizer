@@ -64,6 +64,7 @@ class MockWindowActions:
         self._target_exists = True
         self._target_is_active = True
         self.click_calls = []
+        self.wait_calls: list[float] = []
 
     @property
     def target_exists(self) -> bool:
@@ -86,7 +87,7 @@ class MockWindowActions:
         self.click_calls.append((relative_x, relative_y))
 
     def wait(self, seconds: float) -> None:
-        pass
+        self.wait_calls.append(seconds)
 
 
 @pytest.fixture
@@ -203,6 +204,28 @@ def test_scanner_engine_execution(
 
     # Check if recognition happened
     mock_scanner_context.attr_recognizer.recognize_roi.assert_called()
+
+
+def test_scanner_engine_uses_configured_click_delay(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """点击基质后的等待时间取自 scan_click_delay_ms，而不是写死的 0.3 秒。"""
+    mock_user_setting_manager.get_user_setting.return_value = UserSetting(
+        scan_click_delay_ms=1234
+    )
+    window_actions = MockWindowActions()
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    engine.execute(threading.Event())
+
+    assert window_actions.click_calls == [(100, 200)]
+    assert window_actions.wait_calls[-1] == pytest.approx(1.234)
 
 
 def test_scanner_engine_stop_event(
@@ -1260,10 +1283,11 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
+    setting = UserSetting(scan_click_delay_ms=432)
     result = engine._scan_single_row(
         0,
         threading.Event(),
-        mock_user_setting_manager.get_user_setting(),
+        setting,
         mock_profile.essence_icon_x_list,
         mock_profile.essence_icon_y_list,
         {(0, 0): SkipMarkerLabel.LOCKED},
@@ -1271,6 +1295,7 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
 
     # 只点击并识别了未锁定的第 2 列
     assert window_actions.click_calls == [(200, 200)]
+    assert window_actions.wait_calls == [pytest.approx(0.432)]
     assert len(recognized) == 1
     # 跳过的格子不参与重复判定
     assert result is False
@@ -2270,9 +2295,10 @@ def test_scan_current_page_skips_empty_tail_cells(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
+    setting = UserSetting(scan_click_delay_ms=876)
     engine._scan_current_page(
         threading.Event(),
-        mock_user_setting_manager.get_user_setting(),
+        setting,
         [100, 200, 300],
         [200, 355],
         start_row_index=0,
@@ -2280,6 +2306,10 @@ def test_scan_current_page_skips_empty_tail_cells(
     )
 
     assert window_actions.click_calls == [(100, 200), (200, 200)]
+    assert window_actions.wait_calls == [
+        pytest.approx(0.876),
+        pytest.approx(0.876),
+    ]
 
 
 def test_occupancy_recomputed_after_overscroll_correction(

@@ -72,6 +72,7 @@ class MockWindowActions:
         self._target_is_active = True
         self.click_calls: list[tuple[int, int]] = []
         self.drag_calls: list[tuple] = []
+        self.wait_calls: list[float] = []
 
     @property
     def target_exists(self) -> bool:
@@ -94,7 +95,7 @@ class MockWindowActions:
         self.click_calls.append((relative_x, relative_y))
 
     def wait(self, seconds: float) -> None:
-        pass
+        self.wait_calls.append(seconds)
 
     def progressive_drag(self, *args, **kwargs) -> tuple[int, bool]:
         self.drag_calls.append(args)
@@ -648,6 +649,24 @@ class TestVisitCleanupRecords:
 
         assert outcome == "page_mismatch"
         assert engine._window_actions.click_calls == [(100, 250)]
+
+    def test_visit_uses_configured_click_delay(
+        self, mock_scanner_context, mock_user_setting_manager, mock_profile
+    ):
+        """回访点击基质后的等待时间也来自 scan_click_delay_ms。"""
+        engine = build_engine(
+            mock_scanner_context, mock_user_setting_manager, mock_profile
+        )
+        record = make_record(1, 0, 0, (4, 4, 2), "wpn_A", fingerprint="不匹配的指纹")
+
+        outcome = engine._visit_cleanup_records(
+            [record],
+            threading.Event(),
+            UserSetting(scan_click_delay_ms=654),
+        )
+
+        assert outcome == "page_mismatch"
+        assert engine._window_actions.wait_calls == [pytest.approx(0.654)]
 
 
 # ── Draggable 导航 ──

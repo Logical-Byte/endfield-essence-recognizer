@@ -349,6 +349,11 @@ def _collect_actual_marker_debug(
     return actual_markers, marker_grid_offset
 
 
+def _essence_click_wait_seconds(user_setting: UserSetting) -> float:
+    """点击基质卡片后等待界面加载的秒数（配置以毫秒保存）。"""
+    return user_setting.scan_click_delay_ms / 1000.0
+
+
 def detect_skipped_cells(
     image_source: ImageSource,
     ctx: ScannerContext,
@@ -1276,7 +1281,7 @@ class ScannerEngine:
                 self._profile.essence_icon_x_list[record.col],
                 self._profile.essence_icon_y_list[record.row] + page_row_offset,
             )
-            self._window_actions.wait(0.3)
+            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
 
             data = recognize_essence(self._image_source, self.ctx, self._profile)
             if (
@@ -2212,8 +2217,8 @@ class ScannerEngine:
                 {"page": 1, "row": i, "col": j, "x": relative_x, "y": relative_y},
             )
 
-            # 等待短暂时间以确保界面更新
-            self._window_actions.wait(0.3)
+            # 等待信息面板加载完成后再识别（时长可由设置调整）
+            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
 
             # 识别基质信息
             data = self._recognize_essence_with_debug(1, i, j)
@@ -3165,7 +3170,7 @@ class DraggableScannerEngine(ScannerEngine):
                         "y": relative_y,
                     },
                 )
-                self._window_actions.wait(0.3)
+                self._window_actions.wait(_essence_click_wait_seconds(user_setting))
 
                 # 识别基质信息
                 data = self._recognize_essence_with_debug(page, i, j)
@@ -3849,7 +3854,7 @@ class DraggableScannerEngine(ScannerEngine):
                     "y": y,
                 },
             )
-            self._window_actions.wait(0.3)
+            self._window_actions.wait(_essence_click_wait_seconds(user_setting))
 
             data = self._recognize_essence_with_debug(page, row_index, j)
 
