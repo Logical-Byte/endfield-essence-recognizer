@@ -267,6 +267,7 @@ def execute_release(
     git_touched = False
     tagged = False
     release_commit: str | None = None
+    push_attempted = False
     try:
         _write_file(pyproject_path, new_pyproject, label="pyproject.toml")
         _run_uv_sync(root)
@@ -280,6 +281,7 @@ def execute_release(
         release_commit = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
         _run_git(root, ["tag", tag])
         tagged = True
+        push_attempted = True
         _run_git(
             root,
             [
@@ -290,7 +292,17 @@ def execute_release(
                 f"refs/tags/{tag}",
             ],
         )
-    except Exception as exc:
+    except BaseException as exc:
+        if push_attempted and (
+            release_commit is None
+            or not _remote_push_confirmed_absent(
+                root, target_remote, tag, release_commit
+            )
+        ):
+            raise ReleaseError(
+                "无法确认推送是否已在远端生效，已保留本地提交与 tag；"
+                "请先检查远端引用，确认未发布后再手动清理"
+            ) from exc
         try:
             rollback_problems = _rollback_release(
                 root,
@@ -550,6 +562,43 @@ def _run_git(
         )
         raise ReleaseError(f"执行 `{command}` 失败。\n{details}")
     return result
+
+
+def _remote_push_confirmed_absent(
+    root: Path,
+    remote: str,
+    tag: str,
+    release_commit: str,
+) -> bool:
+    """确认远端没有本次发版的提交或 tag；查询失败时返回 False。"""
+    try:
+        result = _run_git(
+            root,
+            [
+                "ls-remote",
+                remote,
+                f"refs/heads/{RELEASE_BRANCH}",
+                f"refs/tags/{tag}",
+                f"refs/tags/{tag}^{{}}",
+            ],
+            check=False,
+        )
+    except ReleaseError:
+        return False
+    if result.returncode != 0:
+        return False
+
+    remote_refs: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2:
+            remote_refs[parts[1].strip()] = parts[0].strip()
+    branch_head = remote_refs.get(f"refs/heads/{RELEASE_BRANCH}")
+    tag_refs = {
+        remote_refs.get(f"refs/tags/{tag}"),
+        remote_refs.get(f"refs/tags/{tag}^{{}}"),
+    }
+    return branch_head != release_commit and release_commit not in tag_refs
 
 
 def _run_uv_sync(root: Path) -> None:

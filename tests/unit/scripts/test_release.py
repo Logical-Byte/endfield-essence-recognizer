@@ -566,6 +566,68 @@ def test_execute_release_rolls_back_when_push_fails(
     )
 
 
+def test_execute_release_keeps_local_state_when_push_result_uncertain(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """推送已在远端生效但报告失败时，不能删掉本地提交与 tag。"""
+    repo, remote = release_repo
+    original_run_git = release_module._run_git
+
+    def push_then_fail(
+        root: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        result = original_run_git(root, args, check=check)
+        if args and args[0] == "push":
+            raise ReleaseError("推送响应连接被重置")
+        return result
+
+    monkeypatch.setattr(release_module, "_run_uv_sync", _noop_uv_sync)
+    monkeypatch.setattr(release_module, "_run_git", push_then_fail)
+
+    with pytest.raises(ReleaseError, match="无法确认推送"):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
+
+    assert _git(repo, "log", "-1", "--format=%s") == "chore: release 1.6.0"
+    assert _git(repo, "tag", "--list", "v1.6.0") == "v1.6.0"
+    assert _git(repo, "rev-parse", "HEAD") == _git(
+        remote, "rev-parse", "refs/heads/dev"
+    )
+    assert _git(remote, "tag", "--list", "v1.6.0") == "v1.6.0"
+
+
+def test_execute_release_rolls_back_on_keyboard_interrupt(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ctrl-C 中断时要先回滚已改的文件，再继续抛出中断。"""
+    repo, _remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    original_lock = (repo / "uv.lock").read_text(encoding="utf-8")
+
+    def interrupt_uv_sync(root: Path) -> None:
+        (root / "uv.lock").write_text("partial update\n", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(release_module, "_run_uv_sync", interrupt_uv_sync)
+
+    with pytest.raises(KeyboardInterrupt):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert (repo / "uv.lock").read_text(encoding="utf-8") == original_lock
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+
+
 def test_execute_release_rejects_non_dev_branch(
     release_repo: tuple[Path, Path],
 ) -> None:
