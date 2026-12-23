@@ -486,7 +486,7 @@ cargo test --manifest-path updater/Cargo.toml
 
 ### 本地手动发布
 
-推荐直接使用 `uv run python scripts/release.py X.Y.Z` 完成版本号、`uv.lock`、`CHANGELOG.md` 归档与推送。如果只手工构建发布产物，先完成版本与更新日志准备：
+推荐直接使用 `uv run python scripts/release.py X.Y.Z --remote origin` 完成版本号、`uv.lock`、`CHANGELOG.md` 归档与推送（`origin` 替换为目标仓库的 `git remote` 名称；省略 `--remote` 时会交互选择并确认）。如果只手工构建发布产物，先完成版本与更新日志准备：
 
 1. 更新 `pyproject.toml` 中的版本号并执行 `uv sync` 同步 `uv.lock`；将 `CHANGELOG.md` 顶部的「未发布」归档为 `## vX.Y.Z - YYYY-MM-DD` 并补回空的「未发布」小节（推送 tag 时工作流会校验该小节，缺失或为空会失败）。
 2. 构建前端产物。

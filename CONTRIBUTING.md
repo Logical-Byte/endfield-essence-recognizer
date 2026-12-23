@@ -402,15 +402,17 @@ uv run python scripts/generate_manifest.py --dist-dir dist/endfield-essence-reco
 
 ### 2. 运行发版脚本
 
-确认当前位于 `dev` 分支、工作区干净，且已同步远端 `dev`。在仓库根目录执行：
+确认当前位于 `dev` 分支、工作区干净，且已同步目标 remote 的 `dev`。在仓库根目录执行：
 
 ```bash
 # 可选：做本地前置检查并预览将执行的步骤（不联网校验远端同步与远端 tag）
-uv run python scripts/release.py X.Y.Z --dry-run
+uv run python scripts/release.py X.Y.Z --remote origin --dry-run
 
 # 更新版本号、整理 CHANGELOG、提交、打标签并推送
-uv run python scripts/release.py X.Y.Z
+uv run python scripts/release.py X.Y.Z --remote origin
 ```
+
+`--remote` 指定目标仓库对应的 `git remote` 名称，可用 `git remote -v` 查看；官方仓库通常为 `origin`，fork 开发时常见为 `upstream`。如果不指定 `--remote`，脚本会列出可用 remote 并在执行前要求选择并再次确认目标仓库；非交互环境必须显式传入 `--remote`。脚本只允许当前分支为 `dev`，并会校验本地 `dev` 与目标 remote 的 `dev` 一致、远端没有同名 tag。
 
 脚本会完成：
 
@@ -418,7 +420,7 @@ uv run python scripts/release.py X.Y.Z
 2. 执行 `uv sync`，同步 `uv.lock`；
 3. 将 `CHANGELOG.md` 顶部的「未发布」改为 `## vX.Y.Z - YYYY-MM-DD`（日期为运行当天），并在最上方插入新的空「未发布」；
 4. 提交 `pyproject.toml`、`uv.lock`、`CHANGELOG.md`，提交信息为 `chore: release X.Y.Z`；
-5. 创建 tag `vX.Y.Z`，并将 `dev` 与新 tag 一起推送。
+5. 创建 tag `vX.Y.Z`，并将 `dev` 与新 tag 一起推送到目标 remote。
 
 其中任意一步失败，脚本会回滚本轮写入的文件、创建的本地提交与 tag。推送 tag 后，GitHub Actions 会自动构建并创建 Release。构建工作流会在打包前校验 tag、`pyproject.toml` 的版本号和 `CHANGELOG.md` 的版本段是否一致；如果绕过脚本手动发版且遗漏了更新日志，构建会直接失败。
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 from datetime import date
@@ -296,6 +297,15 @@ def _write_release_metadata(root: Path) -> None:
     (root / "CHANGELOG.md").write_text(_RELEASED_CHANGELOG, encoding="utf-8")
 
 
+def _add_remote(repo: Path, name: str) -> Path:
+    """为临时仓库增加一个同时包含初始 dev 的本地 bare remote。"""
+    remote = repo.parent / f"{name}.git"
+    _git(repo.parent, "init", "--bare", str(remote))
+    _git(repo, "remote", "add", name, str(remote))
+    _git(repo, "push", "-u", name, "dev")
+    return remote
+
+
 def test_check_release_accepts_matching_metadata(tmp_path: Path) -> None:
     _write_release_metadata(tmp_path)
 
@@ -324,6 +334,25 @@ def test_main_check_runs_validation(
     assert calls == ["v1.6.0"]
 
 
+def test_main_passes_remote_and_dry_run_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str | None, bool]] = []
+
+    def fake_execute(
+        version: str,
+        *,
+        remote: str | None = None,
+        dry_run: bool = False,
+    ) -> None:
+        calls.append((version, remote, dry_run))
+
+    monkeypatch.setattr(release_module, "execute_release", fake_execute)
+
+    assert release_module.main(["1.6.0", "--remote", "upstream", "--dry-run"]) == 0
+    assert calls == [("1.6.0", "upstream", True)]
+
+
 def test_execute_release_commits_tags_and_pushes(
     release_repo: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -331,7 +360,7 @@ def test_execute_release_commits_tags_and_pushes(
     repo, remote = release_repo
     monkeypatch.setattr(release_module, "_run_uv_sync", _fake_uv_sync)
 
-    execute_release("1.6.0", repo, today=_RELEASE_DATE)
+    execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     pyproject_text = (repo / "pyproject.toml").read_text(encoding="utf-8")
     assert read_pyproject_version(pyproject_text) == "1.6.0"
@@ -371,7 +400,7 @@ def test_execute_release_dry_run_does_not_modify_repository(
 
     monkeypatch.setattr(release_module, "_run_git", record_git)
 
-    execute_release("1.6.0", repo, dry_run=True, today=_RELEASE_DATE)
+    execute_release("1.6.0", repo, remote="origin", dry_run=True, today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -392,7 +421,7 @@ def test_execute_release_rejects_dirty_worktree(
     (repo / "uv.lock").write_text("dirty\n", encoding="utf-8")
 
     with pytest.raises(ReleaseError, match="工作区"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -407,7 +436,7 @@ def test_execute_release_rejects_existing_tag(
     _git(repo, "tag", "v1.6.0")
 
     with pytest.raises(ReleaseError, match="本地已存在 tag"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
 
 def test_execute_release_rejects_remote_ahead(
@@ -419,8 +448,8 @@ def test_execute_release_rejects_remote_ahead(
     _git(repo, "commit", "-m", "ahead")
     original_head = _git(repo, "rev-parse", "HEAD")
 
-    with pytest.raises(ReleaseError, match="远端不一致"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+    with pytest.raises(ReleaseError, match="不一致"):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -438,8 +467,8 @@ def test_execute_release_rejects_remote_existing_tag(
     _git(repo, "push", "origin", "v1.6.0")
     _git(repo, "tag", "-d", "v1.6.0")
 
-    with pytest.raises(ReleaseError, match="远端已存在 tag"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+    with pytest.raises(ReleaseError, match="已存在 tag"):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -457,7 +486,7 @@ def test_execute_release_checks_uv_before_writing(
     monkeypatch.setattr(release_module, "_find_uv_path", lambda: None)
 
     with pytest.raises(ReleaseError, match="uv"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -484,7 +513,7 @@ def test_execute_release_rolls_back_when_uv_sync_fails(
     monkeypatch.setattr(release_module, "_run_uv_sync", fail_uv_sync)
 
     with pytest.raises(ReleaseError, match="uv sync 模拟失败"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -522,7 +551,7 @@ def test_execute_release_rolls_back_when_push_fails(
     monkeypatch.setattr(release_module, "_run_git", fail_push)
 
     with pytest.raises(ReleaseError, match="push 模拟失败"):
-        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
 
     assert (
         read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
@@ -534,4 +563,120 @@ def test_execute_release_rolls_back_when_push_fails(
     assert _git(repo, "tag", "--list", "v1.6.0") == ""
     assert _git(repo, "rev-parse", "HEAD") == _git(
         remote, "rev-parse", "refs/heads/dev"
+    )
+
+
+def test_execute_release_rejects_non_dev_branch(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-b", "feature/release-test")
+
+    with pytest.raises(ReleaseError, match="请在 dev 分支"):
+        execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+
+
+def test_execute_release_rejects_unknown_remote(
+    release_repo: tuple[Path, Path],
+) -> None:
+    repo, _remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(ReleaseError, match="未找到 remote"):
+        execute_release("1.6.0", repo, remote="upstream", today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+
+
+def test_execute_release_confirms_remote_when_omitted(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, remote = release_repo
+    prompts: list[str] = []
+
+    def fake_prompt(prompt: str) -> str:
+        prompts.append(prompt)
+        return "y"
+
+    monkeypatch.setattr(release_module, "_prompt_user", fake_prompt)
+    monkeypatch.setattr(release_module, "_run_uv_sync", _fake_uv_sync)
+
+    execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert len(prompts) == 1
+    assert "确认继续" in prompts[0]
+    output = capsys.readouterr().out
+    assert "目标 remote：origin" in output
+    assert "目标分支：dev；tag：v1.6.0" in output
+    assert _git(remote, "tag", "--list", "v1.6.0") == "v1.6.0"
+
+
+def test_execute_release_cancels_when_confirmation_rejected(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(release_module, "_prompt_user", lambda _prompt: "n")
+
+    with pytest.raises(ReleaseError, match="取消"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+
+
+def test_execute_release_selects_remote_interactively(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, origin_remote = release_repo
+    upstream_remote = _add_remote(repo, "upstream")
+    original_head = _git(repo, "rev-parse", "HEAD")
+    answers = iter(["upstream", "y"])
+
+    monkeypatch.setattr(release_module, "_prompt_user", lambda _prompt: next(answers))
+    monkeypatch.setattr(release_module, "_run_uv_sync", _fake_uv_sync)
+
+    execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert _git(upstream_remote, "rev-parse", "refs/heads/dev") == _git(
+        repo, "rev-parse", "HEAD"
+    )
+    assert _git(upstream_remote, "tag", "--list", "v1.6.0") == "v1.6.0"
+    assert _git(origin_remote, "rev-parse", "refs/heads/dev") == original_head
+    assert _git(origin_remote, "tag", "--list", "v1.6.0") == ""
+
+
+def test_execute_release_requires_remote_without_tty(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote = release_repo
+    monkeypatch.setattr(release_module.sys, "stdin", io.StringIO(""))
+
+    with pytest.raises(ReleaseError, match="--remote"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
     )

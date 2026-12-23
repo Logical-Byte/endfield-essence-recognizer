@@ -1,17 +1,20 @@
 """一条命令完成发版：更新版本号、整理更新日志、提交、打标签并推送。
 
 用法：
-    uv run python scripts/release.py X.Y.Z --dry-run
-    uv run python scripts/release.py X.Y.Z
+    uv run python scripts/release.py X.Y.Z --remote upstream
+    uv run python scripts/release.py X.Y.Z --remote upstream --dry-run
+    uv run python scripts/release.py X.Y.Z  # 交互选择并确认目标 remote
     uv run python scripts/release.py --check vX.Y.Z
 
 发版流程：
-1. 检查当前分支为 dev、工作区干净，且本地分支与 origin/dev 一致；
-2. 将 pyproject.toml 的 [project].version 更新为 X.Y.Z，并执行 uv sync；
-3. 把 CHANGELOG.md 的「未发布」小节改为「vX.Y.Z - 当天日期」，再在顶部插入空「未发布」；
-4. 提交上述文件，创建并推送 tag vX.Y.Z。
+1. 检查当前分支为 dev 且工作区干净；
+2. 选择目标 remote；未传 --remote 时要求在终端中确认；
+3. 校验本地 dev 与目标 remote 的 dev 一致，并确认本地与远端不存在目标 tag；
+4. 将 pyproject.toml 的 [project].version 更新为 X.Y.Z，并执行 uv sync；
+5. 把 CHANGELOG.md 的「未发布」小节改为「vX.Y.Z - 当天日期」，再在顶部插入空「未发布」；
+6. 提交上述文件，创建并推送 tag vX.Y.Z。
 
-提交与 tag 通过一次原子 push 推送，避免只推了一半。
+提交与 tag 通过一次原子 push 推送到目标 remote，避免只推了一半。
 """
 
 from __future__ import annotations
@@ -31,7 +34,6 @@ if TYPE_CHECKING:
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_BRANCH = "dev"
-REMOTE_NAME = "origin"
 
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _PYPROJECT_VERSION_LINE_RE = re.compile(
@@ -210,10 +212,19 @@ def execute_release(
     version: str,
     root: Path = PROJECT_ROOT,
     *,
+    remote: str | None = None,
     dry_run: bool = False,
     today: date | None = None,
 ) -> None:
-    """按发版流程修改版本与更新日志并完成提交、打标签和推送。"""
+    """按发版流程修改版本与更新日志并完成提交、打标签和推送。
+
+    Args:
+        version: 目标版本号。
+        root: 仓库根目录。
+        remote: 目标 git remote 名称；不传时交互选择并确认。
+        dry_run: 是否只预览，不修改文件、不推送。
+        today: 覆盖更新日志发布日期，默认使用当天日期。
+    """
     normalized = normalize_version(version)
     released_on = today or date.today()
     pyproject_path = root / "pyproject.toml"
@@ -226,13 +237,21 @@ def execute_release(
 
     new_pyproject = update_pyproject_version(pyproject_text, normalized)
     new_changelog = promote_unreleased(changelog_text, normalized, released_on)
-    _ensure_release_preconditions(normalized, root, check_remote=not dry_run)
+    _ensure_local_release_preconditions(normalized, root)
+    target_remote = _select_release_remote(
+        root,
+        remote,
+        version=normalized,
+    )
+    if not dry_run:
+        _ensure_remote_release_preconditions(normalized, root, target_remote)
 
     if dry_run:
         print(f"将更新 pyproject.toml：{current_version} -> {normalized}")
         print(f"将整理 CHANGELOG.md：## 未发布 -> ## v{normalized} - {released_on}")
         print(
-            "将执行 uv sync、git commit、git tag，并推送 dev 与 tag"
+            f"将执行 uv sync、git commit、git tag，并向 remote {target_remote} 推送 "
+            f"{RELEASE_BRANCH} 与 tag v{normalized}"
             "（--dry-run 未写入，也未校验远端同步与远端 tag）"
         )
         return
@@ -266,7 +285,7 @@ def execute_release(
             [
                 "push",
                 "--atomic",
-                REMOTE_NAME,
+                target_remote,
                 f"HEAD:refs/heads/{RELEASE_BRANCH}",
                 f"refs/tags/{tag}",
             ],
@@ -289,13 +308,19 @@ def execute_release(
                 f"{exc}\n回滚未完全成功：\n" + "\n".join(rollback_problems)
             ) from exc
         raise
-    print(f"已推送 v{normalized}，tag 将触发构建与发布工作流。")
+    print(
+        f"已向 remote {target_remote} 推送 v{normalized}，tag 将触发构建与发布工作流。"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """命令行入口。"""
     parser = argparse.ArgumentParser(description="一条命令完成发版")
     parser.add_argument("version", help="目标版本号，例如 1.6.0")
+    parser.add_argument(
+        "--remote",
+        help="目标 git remote 名称（如 origin、upstream）；不指定时交互选择并确认",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -316,7 +341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"发版元数据校验通过：v{normalize_version(args.version)}")
             return 0
 
-        execute_release(args.version, dry_run=args.dry_run)
+        execute_release(args.version, remote=args.remote, dry_run=args.dry_run)
     except ReleaseError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
@@ -376,10 +401,8 @@ def _section_has_categorized_items(lines: list[str], heading_index: int) -> bool
     return False
 
 
-def _ensure_release_preconditions(
-    version: str, root: Path, *, check_remote: bool = True
-) -> None:
-    """检查分支、工作区、远端同步状态和 tag 是否存在。"""
+def _ensure_local_release_preconditions(version: str, root: Path) -> None:
+    """检查当前分支、工作区、uv 与本地目标 tag。"""
     branch = _run_git(root, ["branch", "--show-current"]).stdout.strip()
     if branch != RELEASE_BRANCH:
         raise ReleaseError(
@@ -397,26 +420,107 @@ def _ensure_release_preconditions(
     if _run_git(root, ["tag", "--list", tag]).stdout.strip():
         raise ReleaseError(f"本地已存在 tag {tag}")
 
-    if not check_remote:
-        return
 
-    _run_git(root, ["fetch", REMOTE_NAME, RELEASE_BRANCH])
+def _ensure_remote_release_preconditions(
+    version: str,
+    root: Path,
+    remote: str,
+) -> None:
+    """检查目标 remote 的 dev 与本地一致，且远端没有目标 tag。"""
+    tag = f"v{version}"
+    _run_git(root, ["fetch", remote, RELEASE_BRANCH])
     local_head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
     remote_head = _run_git(root, ["rev-parse", "FETCH_HEAD"]).stdout.strip()
     if local_head != remote_head:
-        raise ReleaseError(f"本地 {RELEASE_BRANCH} 与远端不一致，请先同步后再发版")
+        raise ReleaseError(
+            f"本地 {RELEASE_BRANCH} 与远端 {remote}/{RELEASE_BRANCH} 不一致，"
+            "请先同步后再发版"
+        )
 
     remote_tag = _run_git(
         root,
         [
             "ls-remote",
             "--tags",
-            REMOTE_NAME,
+            remote,
             f"refs/tags/{tag}",
         ],
     ).stdout.strip()
     if remote_tag:
-        raise ReleaseError(f"远端已存在 tag {tag}")
+        raise ReleaseError(f"远端 {remote} 已存在 tag {tag}")
+
+
+def _select_release_remote(
+    root: Path,
+    remote: str | None,
+    *,
+    version: str,
+) -> str:
+    """确定目标 remote；未显式指定时在交互终端中确认。"""
+    remote_names = _list_remote_names(root)
+
+    if remote is not None:
+        if remote not in remote_names:
+            available = "、".join(remote_names) or "无"
+            raise ReleaseError(
+                f"未找到 remote {remote!r}；当前可用 remote：{available}"
+            )
+        selected = remote
+    elif not remote_names:
+        raise ReleaseError("当前仓库没有配置任何 git remote，无法发版")
+    elif len(remote_names) == 1:
+        selected = remote_names[0]
+    else:
+        selected = _prompt_for_remote(root, remote_names)
+
+    push_url = _get_remote_push_url(root, selected)
+    print(f"目标 remote：{selected}（{push_url}）")
+    print(f"目标分支：{RELEASE_BRANCH}；tag：v{version}")
+
+    if remote is None:
+        answer = _prompt_user("确认继续？[y/N]：").strip().lower()
+        if answer not in {"y", "yes", "是"}:
+            raise ReleaseError("已取消发版")
+
+    return selected
+
+
+def _prompt_for_remote(root: Path, remote_names: Sequence[str]) -> str:
+    """列出可用 remote，循环读取用户输入的目标名称。"""
+    print("可用 remote：")
+    for name in remote_names:
+        print(f"  {name}  {_get_remote_push_url(root, name)}")
+
+    while True:
+        answer = _prompt_user("请输入目标 remote（直接回车取消）：").strip()
+        if not answer:
+            raise ReleaseError("已取消发版")
+        if answer in remote_names:
+            return answer
+        print(f"未找到 remote {answer!r}，请重新输入。")
+
+
+def _prompt_user(prompt: str) -> str:
+    """从交互终端读取输入；非交互环境直接报错。"""
+    if not sys.stdin.isatty():
+        raise ReleaseError("当前不是交互终端，请使用 --remote <名称> 指定目标 remote")
+    try:
+        return input(prompt)
+    except EOFError as exc:
+        raise ReleaseError(
+            "无法读取交互输入，请使用 --remote <名称> 指定目标 remote"
+        ) from exc
+
+
+def _list_remote_names(root: Path) -> list[str]:
+    """返回按名称排序的 git remote 列表。"""
+    output = _run_git(root, ["remote"]).stdout
+    return sorted(name.strip() for name in output.splitlines() if name.strip())
+
+
+def _get_remote_push_url(root: Path, remote: str) -> str:
+    """读取 remote 实际使用的 push 地址。"""
+    return _run_git(root, ["remote", "get-url", "--push", remote]).stdout.strip()
 
 
 def _run_git(
