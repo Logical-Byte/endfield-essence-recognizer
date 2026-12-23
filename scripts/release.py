@@ -28,6 +28,7 @@ import tomllib
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -486,7 +487,7 @@ def _select_release_remote(
         selected = _prompt_for_remote(root, remote_names)
 
     push_url = _get_remote_push_url(root, selected)
-    print(f"目标 remote：{selected}（{push_url}）")
+    print(f"目标 remote：{selected}（{_redact_remote_url(push_url)}）")
     print(f"目标分支：{RELEASE_BRANCH}；tag：v{version}")
 
     if remote is None:
@@ -501,7 +502,7 @@ def _prompt_for_remote(root: Path, remote_names: Sequence[str]) -> str:
     """列出可用 remote，循环读取用户输入的目标名称。"""
     print("可用 remote：")
     for name in remote_names:
-        print(f"  {name}  {_get_remote_push_url(root, name)}")
+        print(f"  {name}  {_redact_remote_url(_get_remote_push_url(root, name))}")
 
     while True:
         answer = _prompt_user("请输入目标 remote（直接回车取消）：").strip()
@@ -533,6 +534,19 @@ def _list_remote_names(root: Path) -> list[str]:
 def _get_remote_push_url(root: Path, remote: str) -> str:
     """读取 remote 实际使用的 push 地址。"""
     return _run_git(root, ["remote", "get-url", "--push", remote]).stdout.strip()
+
+
+def _redact_remote_url(url: str) -> str:
+    """遮蔽 URL 中嵌入的用户名、密码或访问令牌。"""
+    if "://" not in url:
+        return url
+    parts = urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    host = parts.netloc.rsplit("@", 1)[1]
+    return urlunsplit(
+        (parts.scheme, f"***@{host}", parts.path, parts.query, parts.fragment)
+    )
 
 
 def _run_git(

@@ -728,6 +728,40 @@ def test_execute_release_selects_remote_interactively(
     assert _git(origin_remote, "tag", "--list", "v1.6.0") == ""
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://user:secret@example.com/repo.git", "https://***@example.com/repo.git"),
+        ("https://token@example.com/repo.git", "https://***@example.com/repo.git"),
+        ("https://example.com/repo.git", "https://example.com/repo.git"),
+        ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
+    ],
+)
+def test_redact_remote_url_hides_credentials(url: str, expected: str) -> None:
+    assert release_module._redact_remote_url(url) == expected
+
+
+def test_execute_release_does_not_print_remote_credentials(
+    release_repo: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, _remote = release_repo
+    _git(
+        repo,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        "https://user:secret@example.com/repo.git",
+    )
+
+    execute_release("1.6.0", repo, remote="origin", dry_run=True, today=_RELEASE_DATE)
+
+    output = capsys.readouterr().out
+    assert "user:secret" not in output
+    assert "https://***@example.com/repo.git" in output
+
+
 def test_execute_release_requires_remote_without_tty(
     release_repo: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
