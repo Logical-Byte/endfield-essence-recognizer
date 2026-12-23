@@ -50,10 +50,9 @@ def get_system_service() -> SystemService:
     return SystemService(scanner_service=get_scanner_service())
 
 
-@lru_cache
 def get_screenshot_service() -> ScreenshotService:
     """
-    Get the ScreenshotService singleton.
+    Get a ScreenshotService for the current request's game window source.
     """
     return ScreenshotService(get_game_window_manager())
 

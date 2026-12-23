@@ -2,8 +2,10 @@
 Windows OS-specific window utilities.
 """
 
+import ctypes
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import pyautogui
@@ -14,6 +16,75 @@ import win32ui  # ty:ignore[unresolved-import]
 from cv2.typing import MatLike
 
 from endfield_essence_recognizer.core.layout.base import Point, Region
+from endfield_essence_recognizer.exceptions import WindowContentNotFoundError
+
+from .spec import GameWindowSpec, WindowTitleMatch
+
+_PW_CLIENTONLY = 0x1
+_PW_RENDERFULLCONTENT = 0x2
+_BROWSER_RENDER_WIDGET_CLASS = "Chrome_RenderWidgetHostHWND"
+
+
+@dataclass(frozen=True)
+class WindowBinding:
+    """匹配到的目标窗口及其来源描述。"""
+
+    window: pygetwindow.Window
+    spec: GameWindowSpec
+
+
+@dataclass(frozen=True)
+class BrowserViewport:
+    """浏览器网页视口子窗口及其在父窗口客户区中的区域。"""
+
+    hwnd: int
+    """网页视口子窗口的窗口句柄，用于直接捕获内容区。"""
+    region: Region
+    """视口在父窗口客户区坐标系中的位置与尺寸。"""
+
+
+def window_matches_spec(window: pygetwindow.Window, spec: GameWindowSpec) -> bool:
+    """判断窗口当前的标题与类名是否符合给定的来源描述。"""
+    try:
+        title = window.title
+    except Exception:
+        return False
+
+    if spec.title_match is WindowTitleMatch.EXACT:
+        if title != spec.title:
+            return False
+    elif spec.title not in title:
+        return False
+
+    if spec.class_name is not None:
+        try:
+            hwnd = _get_window_hwnd(window)
+        except Exception:
+            return False
+        if win32gui.GetClassName(hwnd) != spec.class_name:
+            return False
+    return True
+
+
+def get_supported_window(specs: Sequence[GameWindowSpec]) -> WindowBinding | None:
+    """按窗口 Z 序查找第一个当前匹配的游戏窗口。
+
+    ``pygetwindow.getAllWindows()`` 使用 ``EnumWindows``，窗口按从上到下的
+    Z 序返回。因此最近激活或显示在最上层的游戏窗口会被优先选中；多个游戏
+    窗口同时存在时，不需要额外配置来源。
+
+    Args:
+        specs: 可识别的窗口来源描述。
+
+    Returns:
+        匹配到的窗口及其来源描述；没有任何窗口匹配时返回 ``None``。
+    """
+    all_windows: list[pygetwindow.Window] = pygetwindow.getAllWindows()
+    for window in all_windows:
+        for spec in specs:
+            if window_matches_spec(window, spec):
+                return WindowBinding(window=window, spec=spec)
+    return None
 
 
 def _get_window_hwnd(window: pygetwindow.Window) -> int:
@@ -144,27 +215,117 @@ def screenshot_window(
     return _screenshot_by_win32ui(scope)
 
 
-def get_support_window(
-    supported_window_titles: Sequence[str],
-) -> pygetwindow.Window | None:
-    """
-    Try to get a window that matches one of the supported titles. The order of
-    titles indicates the priority of selection. Strict string match is performed.
+def get_browser_viewport(window: pygetwindow.Window) -> BrowserViewport:
+    """定位 Chromium 浏览器窗口的网页视口。
+
+    Chromium 会在顶层窗口内创建一个可见的 ``Chrome_RenderWidgetHostHWND``
+    子窗口，其客户区就是当前标签页的网页视口。网页视口不含标签栏、地址栏
+    和书签栏，是云游戏实际显示画面的区域。
 
     Args:
-        supported_window_titles: Sequence of supported window titles. The order
-            indicates the priority of selection.
+        window: 浏览器顶层窗口。
 
     Returns:
-        A `pygetwindow.Window` object if a matching window is found, otherwise None.
+        网页视口子窗口句柄及其在顶层窗口客户区中的区域。
+
+    Raises:
+        WindowContentNotFoundError: 找不到可见的网页视口子窗口，或视口不在
+            顶层窗口客户区内。
     """
-    all_windows: list[pygetwindow.Window] = pygetwindow.getAllWindows()
-    for title in supported_window_titles:
-        # do strict match
-        strict_matches = [w for w in all_windows if w.title == title]
-        if strict_matches:
-            return strict_matches[0]
-    return None
+    hwnd = _get_window_hwnd(window)
+    candidates: list[tuple[int, int]] = []
+
+    def collect(child_hwnd: int, _extra: object) -> bool:
+        if not win32gui.IsWindowVisible(child_hwnd):
+            return True
+        if win32gui.GetClassName(child_hwnd) != _BROWSER_RENDER_WIDGET_CLASS:
+            return True
+        _, _, width, height = win32gui.GetClientRect(child_hwnd)
+        if width > 0 and height > 0:
+            candidates.append((width * height, child_hwnd))
+        return True
+
+    win32gui.EnumChildWindows(hwnd, collect, None)
+    if not candidates:
+        raise WindowContentNotFoundError(
+            "无法定位浏览器网页视口中的云·终末地画面，请确认游戏页面已打开。"
+        )
+
+    viewport_hwnd = max(candidates)[1]
+    client_left, client_top = win32gui.ClientToScreen(hwnd, (0, 0))
+    viewport_left, viewport_top = win32gui.ClientToScreen(viewport_hwnd, (0, 0))
+    _, _, client_width, client_height = win32gui.GetClientRect(hwnd)
+    _, _, viewport_width, viewport_height = win32gui.GetClientRect(viewport_hwnd)
+
+    raw_x0 = viewport_left - client_left
+    raw_y0 = viewport_top - client_top
+    x0 = max(0, raw_x0)
+    y0 = max(0, raw_y0)
+    x1 = min(client_width, raw_x0 + viewport_width)
+    y1 = min(client_height, raw_y0 + viewport_height)
+    if x0 >= x1 or y0 >= y1:
+        raise WindowContentNotFoundError(
+            "浏览器网页视口不在窗口客户区内，无法识别云·终末地画面。"
+        )
+
+    return BrowserViewport(
+        hwnd=viewport_hwnd,
+        region=Region(Point(x0, y0), Point(x1, y1)),
+    )
+
+
+def screenshot_hwnd_print(hwnd: int) -> MatLike:
+    """使用 PrintWindow 捕获指定窗口的完整客户区。
+
+    该方法可捕获未处于前台、但未被最小化的窗口内容，适用于由浏览器合成的
+    云游戏画面。返回图像为 OpenCV 兼容的 BGR 数组。
+
+    Args:
+        hwnd: 要捕获的窗口句柄。
+
+    Returns:
+        捕获到的 BGR 图像。
+
+    Raises:
+        ValueError: 窗口客户区尺寸无效。
+        RuntimeError: PrintWindow 捕获失败。
+    """
+    _, _, width, height = win32gui.GetClientRect(hwnd)
+    if width <= 0 or height <= 0:
+        raise ValueError(
+            f"Try to capture a window with invalid client size: {width}x{height}"
+        )
+
+    window_dc = win32gui.GetDC(hwnd)
+    img_dc = win32ui.CreateDCFromHandle(window_dc)
+    mem_dc = img_dc.CreateCompatibleDC()
+    bitmap = win32ui.CreateBitmap()
+    bitmap.CreateCompatibleBitmap(img_dc, width, height)
+    mem_dc.SelectObject(bitmap)
+
+    try:
+        result = ctypes.windll.user32.PrintWindow(
+            hwnd, mem_dc.GetSafeHdc(), _PW_CLIENTONLY | _PW_RENDERFULLCONTENT
+        )
+        if not result:
+            raise RuntimeError("PrintWindow 捕获窗口失败。")
+
+        bmpinfo = bitmap.GetInfo()
+        bpp = bmpinfo["bmBitsPixel"] // 8
+        stride = ((width * bpp + 3) // 4) * 4
+        raw = bitmap.GetBitmapBits(True)
+
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        arr = arr.reshape((height, stride))
+        arr = arr[:, : width * bpp].reshape((height, width, bpp))
+        if bpp == 4:
+            arr = arr[:, :, :3]
+        return arr.copy()
+    finally:
+        mem_dc.DeleteDC()
+        img_dc.DeleteDC()
+        win32gui.ReleaseDC(hwnd, window_dc)
+        win32gui.DeleteObject(bitmap.GetHandle())
 
 
 def click_on_window(

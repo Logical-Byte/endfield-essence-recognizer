@@ -35,6 +35,7 @@ from endfield_essence_recognizer.core.window.scaling import (
 from endfield_essence_recognizer.game_data.static_game_data import StaticGameData
 from endfield_essence_recognizer.services.audio_service import AudioService
 from endfield_essence_recognizer.services.user_setting_manager import UserSettingManager
+from endfield_essence_recognizer.utils.log import logger
 
 from .recognition import (
     get_abandon_status_recognizer_dep,
@@ -68,6 +69,9 @@ def get_resolution_profile_dep(
         ValueError: If the screen width or height is not a positive integer.
     """
     w, h = window_manager.get_client_size()
+    source_label = window_manager.source_label
+    if source_label is not None:
+        logger.info("已连接游戏窗口: {} ({}x{})", source_label, w, h)
     logical_w, logical_h, _ = compute_logical_size(w, h)
     return build_resolution_profile(logical_w, logical_h)
 

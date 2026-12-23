@@ -1,17 +1,35 @@
 from collections.abc import Callable, Sequence
 
-import pygetwindow
 from cv2.typing import MatLike
 
 from endfield_essence_recognizer.core.layout.base import Region
-from endfield_essence_recognizer.core.window.windows_utils import (
-    click_on_window,
-    get_client_size,
-    get_support_window,
-    progressive_drag_on_window,
-    screenshot_window,
+from endfield_essence_recognizer.core.window.spec import (
+    GameWindowSpec,
+    WindowContentKind,
 )
-from endfield_essence_recognizer.exceptions import WindowNotFoundError
+from endfield_essence_recognizer.core.window.windows_utils import (
+    BrowserViewport,
+    WindowBinding,
+    click_on_window,
+    get_browser_viewport,
+    get_client_size,
+    get_supported_window,
+    progressive_drag_on_window,
+    screenshot_hwnd_print,
+    screenshot_window,
+    window_matches_spec,
+)
+from endfield_essence_recognizer.exceptions import (
+    WindowContentNotFoundError,
+    WindowNotFoundError,
+)
+
+
+def _coerce_spec(spec: GameWindowSpec | str) -> GameWindowSpec:
+    """把旧式精确标题参数转换为窗口来源描述。"""
+    if isinstance(spec, GameWindowSpec):
+        return spec
+    return GameWindowSpec(title=spec, label=spec)
 
 
 class WindowManager:
@@ -23,45 +41,94 @@ class WindowManager:
 
     We cannot (and nobody can) guarantee atomicity of operations on the window, since user may move,
     resize, minimize the window at any time. For our use case, this is acceptable.
+
+    For browser-hosted cloud games, all content operations are relative to the webpage
+    viewport rather than the whole browser client area.
     """
 
-    def __init__(self, supported_titles: Sequence[str]):
-        self._supported_titles = list(supported_titles)
-        self._window: pygetwindow.Window | None = None
+    def __init__(self, supported_specs: Sequence[GameWindowSpec | str]):
+        self._specs = [_coerce_spec(spec) for spec in supported_specs]
+        self._binding: WindowBinding | None = None
 
-    def _get_window(self) -> pygetwindow.Window | None:
-        """Internal helper to get the current target window with caching."""
-        if self._window is None:
-            self._window = get_support_window(self._supported_titles)
-        return self._window
+    def _get_binding(self) -> WindowBinding | None:
+        """返回当前绑定的窗口来源。
+
+        第一次访问时按窗口 Z 序选择来源并固定下来。之后窗口失效（关闭、标题
+        变化等）就直接报告不可用，不会在任务中途悄悄切换到另一个游戏窗口；
+        需要重新选择时调用 ``clear()``。
+        """
+        if self._binding is not None:
+            if window_matches_spec(self._binding.window, self._binding.spec):
+                return self._binding
+            return None
+
+        self._binding = get_supported_window(self._specs)
+        return self._binding
+
+    def _require_binding(self) -> WindowBinding:
+        """返回当前绑定的窗口来源，找不到时抛出异常。"""
+        binding = self._get_binding()
+        if binding is None:
+            raise WindowNotFoundError(self.supported_titles)
+        return binding
+
+    def _require_browser_viewport(self, binding: WindowBinding) -> BrowserViewport:
+        """返回浏览器网页视口，失败时按“窗口不可用”报告。"""
+        try:
+            return get_browser_viewport(binding.window)
+        except WindowContentNotFoundError as exc:
+            raise WindowNotFoundError(self.supported_titles, str(exc)) from exc
+
+    def _content_offset(self, binding: WindowBinding) -> tuple[int, int]:
+        """返回内容区相对窗口客户区左上角的偏移。"""
+        if binding.spec.content_kind is WindowContentKind.CLIENT:
+            return 0, 0
+        viewport = self._require_browser_viewport(binding)
+        return viewport.region.x0, viewport.region.y0
 
     def clear(self) -> None:
-        """Clear the cached window instance."""
-        self._window = None
+        """清空当前窗口绑定，使下一次访问重新选择来源。"""
+        self._binding = None
 
     @property
     def supported_titles(self) -> list[str]:
         """Get the list of supported window titles."""
-        return self._supported_titles
+        return [spec.title for spec in self._specs]
+
+    @property
+    def source_label(self) -> str | None:
+        """当前绑定的游戏窗口来源名称；未绑定时返回 ``None``。"""
+        binding = self._get_binding()
+        return binding.spec.label if binding is not None else None
 
     @property
     def target_exists(self) -> bool:
         """Check if any supported window is currently open."""
-        return self._get_window() is not None
+        return self._get_binding() is not None
 
     @property
     def target_is_active(self) -> bool:
         """Check if the supported window is the foreground window."""
-        window = self._get_window()
-        return window.isActive if window else False
+        binding = self._get_binding()
+        return binding.window.isActive if binding else False
 
     def restore(self) -> bool:
         """
         Restore the window to normal size if it is minimized / maximized.
         Returns True if an operation was performed, False otherwise.
+
+        For browser windows, only minimized windows are restored. Un-maximizing a
+        browser would change the webpage viewport size while a scan is using it.
         """
-        window = self._get_window()
-        if window is not None and (window.isMinimized or window.isMaximized):
+        binding = self._get_binding()
+        if binding is None:
+            return False
+
+        window = binding.window
+        if window.isMinimized:
+            window.restore()
+            return True
+        if window.isMaximized and binding.spec.content_kind is WindowContentKind.CLIENT:
             window.restore()
             return True
         return False
@@ -71,8 +138,11 @@ class WindowManager:
         Show the window if it is not visible.
         Returns True if an operation was performed, False otherwise.
         """
-        window = self._get_window()
-        if window and not window.visible:
+        binding = self._get_binding()
+        if binding is None:
+            return False
+        window = binding.window
+        if not window.visible:
             window.show()
             return True
         return False
@@ -82,35 +152,53 @@ class WindowManager:
         Activate the window if it is not active.
         Returns True if an operation was performed, False otherwise.
         """
-        window = self._get_window()
-        if window and not window.isActive:
+        binding = self._get_binding()
+        if binding is None:
+            return False
+        window = binding.window
+        if not window.isActive:
             window.activate()
             return True
         return False
 
     def get_client_size(self) -> tuple[int, int]:
-        """Return the (width, height) of the window's client area."""
-        window = self._get_window()
-        if window is None:
-            raise WindowNotFoundError(self._supported_titles)
-        return get_client_size(window)
+        """Return the (width, height) of the game content area."""
+        binding = self._require_binding()
+        if binding.spec.content_kind is WindowContentKind.CLIENT:
+            return get_client_size(binding.window)
+        viewport = self._require_browser_viewport(binding)
+        return (
+            viewport.region.x1 - viewport.region.x0,
+            viewport.region.y1 - viewport.region.y0,
+        )
 
     def screenshot(self, relative_region: Region | None = None) -> MatLike:
         """
-        Take a screenshot of the window's client area.
+        Take a screenshot of the game content area.
         Returns a BGR numpy array compatible with OpenCV.
         """
-        window = self._get_window()
-        if window is None:
-            raise WindowNotFoundError(self._supported_titles)
-        return screenshot_window(window, relative_region)
+        binding = self._require_binding()
+        if binding.spec.content_kind is WindowContentKind.CLIENT:
+            return screenshot_window(binding.window, relative_region)
+
+        viewport = self._require_browser_viewport(binding)
+        image = screenshot_hwnd_print(viewport.hwnd)
+        if relative_region is None:
+            return image
+        return image[
+            relative_region.y0 : relative_region.y1,
+            relative_region.x0 : relative_region.x1,
+        ]
 
     def click(self, relative_x: int, relative_y: int) -> None:
-        """Perform a mouse click at the relative coordinates within the client area."""
-        window = self._get_window()
-        if window is None:
-            raise WindowNotFoundError(self._supported_titles)
-        click_on_window(window, relative_x, relative_y)
+        """Perform a mouse click at the relative coordinates within the content area."""
+        binding = self._require_binding()
+        offset_x, offset_y = self._content_offset(binding)
+        click_on_window(
+            binding.window,
+            offset_x + relative_x,
+            offset_y + relative_y,
+        )
 
     def progressive_drag(
         self,
@@ -129,10 +217,10 @@ class WindowManager:
         intermediate checks between steps (e.g., scrollbar detection).
 
         Args:
-            start_x: Starting X coordinate relative to the client area.
-            start_y: Starting Y coordinate relative to the client area.
-            end_x: Ending X coordinate relative to the client area.
-            end_y: Ending Y coordinate relative to the client area.
+            start_x: Starting X coordinate relative to the content area.
+            start_y: Starting Y coordinate relative to the content area.
+            end_x: Ending X coordinate relative to the content area.
+            end_y: Ending Y coordinate relative to the content area.
             step: Pixel distance per step.
             max_drag: Maximum drag distance (0 for unlimited).
             on_step: Optional callback called after each step with (step_index, x, y).
@@ -143,10 +231,15 @@ class WindowManager:
             - actual_drag_distance: The actual distance dragged in pixels
             - stopped_early: True if the drag was stopped early by callback
         """
-        window = self._get_window()
-        if window is None:
-            raise WindowNotFoundError(self._supported_titles)
-
+        binding = self._require_binding()
+        offset_x, offset_y = self._content_offset(binding)
         return progressive_drag_on_window(
-            window, start_x, start_y, end_x, end_y, step, max_drag, on_step
+            binding.window,
+            offset_x + start_x,
+            offset_y + start_y,
+            offset_x + end_x,
+            offset_y + end_y,
+            step,
+            max_drag,
+            on_step,
         )
