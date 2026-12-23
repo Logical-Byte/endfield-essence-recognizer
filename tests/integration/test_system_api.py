@@ -4,6 +4,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endfield_essence_recognizer.dependencies import get_system_service
+from endfield_essence_recognizer.schemas.changelog import (
+    ChangelogEntry,
+    ChangelogSection,
+)
 from endfield_essence_recognizer.server import app
 from endfield_essence_recognizer.services.system_service import SystemService
 
@@ -43,3 +47,30 @@ def test_window_resize_endpoint_rejects_invalid_size(client, mock_system_service
 
     assert response.status_code == 422
     assert not mock_system_service.resize_window.called
+
+
+def test_changelog_endpoint_returns_entries(client, monkeypatch):
+    """更新日志接口返回本地解析结果，不触发网络请求。"""
+    entries = [
+        ChangelogEntry(
+            version="1.2.3",
+            date="2026-01-02",
+            sections=[ChangelogSection(title="新增", items=["新功能"])],
+        )
+    ]
+    monkeypatch.setattr(
+        "endfield_essence_recognizer.api.routes.system.load_changelog",
+        lambda: entries,
+    )
+
+    response = client.get("/api/changelog")
+
+    assert response.status_code == 200
+    assert response.json()["entries"] == [
+        {
+            "version": "1.2.3",
+            "date": "2026-01-02",
+            "unreleased": False,
+            "sections": [{"title": "新增", "items": ["新功能"]}],
+        }
+    ]

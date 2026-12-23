@@ -1,0 +1,120 @@
+"""读取并解析随应用分发的 CHANGELOG.md。"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING
+
+from endfield_essence_recognizer.core.path import get_root_dir
+from endfield_essence_recognizer.schemas.changelog import (
+    ChangelogEntry,
+    ChangelogSection,
+)
+from endfield_essence_recognizer.utils.log import logger
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_ENTRY_RE = re.compile(r"^##\s+(.+?)\s*$")
+_SECTION_RE = re.compile(r"^###\s+(.+?)\s*$")
+_ITEM_RE = re.compile(r"^-\s+(.+?)\s*$")
+_UNRELEASED_TITLES = {"未发布", "Unreleased", "unreleased"}
+
+
+def parse_changelog(markdown: str) -> list[ChangelogEntry]:
+    """把受控格式的 Markdown 更新日志解析为结构化条目。
+
+    仅识别 ``## 版本 - 日期`` / ``## 未发布``、``### 分类`` 与 ``- 条目``
+    三级结构；其他说明文字会被忽略，便于在文件开头写维护说明。
+
+    Args:
+        markdown: 更新日志 Markdown 原文。
+
+    Returns:
+        按文件顺序排列的更新日志条目。
+    """
+    entries: list[ChangelogEntry] = []
+    current_entry: ChangelogEntry | None = None
+    current_section: ChangelogSection | None = None
+
+    def close_section() -> None:
+        """把当前分类写入所属条目，空分类直接丢弃。"""
+        nonlocal current_section
+        if (
+            current_entry is not None
+            and current_section is not None
+            and current_section.items
+        ):
+            current_entry.sections.append(current_section)
+        current_section = None
+
+    def close_entry() -> None:
+        """结束当前条目；没有任何分类内容的条目会被丢弃。"""
+        nonlocal current_entry
+        close_section()
+        if current_entry is not None and current_entry.sections:
+            entries.append(current_entry)
+        current_entry = None
+
+    for raw_line in markdown.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        entry_match = _ENTRY_RE.match(line)
+        if entry_match:
+            close_entry()
+            heading = entry_match.group(1)
+            if heading in _UNRELEASED_TITLES:
+                current_entry = ChangelogEntry(unreleased=True)
+                continue
+            version_part, separator, date_part = heading.partition(" - ")
+            version = version_part.strip().removeprefix("v").removeprefix("V")
+            if not version:
+                continue
+            current_entry = ChangelogEntry(
+                version=version,
+                date=date_part.strip() if separator else None,
+            )
+            continue
+
+        section_match = _SECTION_RE.match(line)
+        if section_match:
+            close_section()
+            if current_entry is not None:
+                current_section = ChangelogSection(
+                    title=section_match.group(1), items=[]
+                )
+            continue
+
+        item_match = _ITEM_RE.match(line)
+        if item_match and current_section is not None:
+            current_section.items.append(item_match.group(1))
+
+    close_entry()
+    return entries
+
+
+def get_changelog_path() -> Path:
+    """返回更新日志文件路径：开发时为仓库根目录，打包后为安装目录。"""
+    return get_root_dir() / "CHANGELOG.md"
+
+
+def load_changelog(path: Path | None = None) -> list[ChangelogEntry]:
+    """读取并解析本地更新日志。
+
+    文件缺失或无法解码时返回空列表，避免更新日志读取失败影响启动。
+
+    Args:
+        path: 可选的更新日志路径；不传时使用随安装目录分发的 CHANGELOG.md。
+
+    Returns:
+        按文件顺序排列的更新日志条目；读取失败时为空列表。
+    """
+    changelog_path = path or get_changelog_path()
+    try:
+        markdown = changelog_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        logger.warning("读取更新日志失败: {}", exc)
+        return []
+    return parse_changelog(markdown)

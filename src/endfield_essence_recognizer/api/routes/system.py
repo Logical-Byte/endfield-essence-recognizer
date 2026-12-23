@@ -7,12 +7,14 @@ from pydantic import BaseModel, Field
 
 from endfield_essence_recognizer.core.path import get_logs_dir
 from endfield_essence_recognizer.dependencies import get_system_service
+from endfield_essence_recognizer.schemas.changelog import ChangelogResponse
 from endfield_essence_recognizer.schemas.user_setting import (
     WINDOW_HEIGHT_MAX,
     WINDOW_HEIGHT_MIN,
     WINDOW_WIDTH_MAX,
     WINDOW_WIDTH_MIN,
 )
+from endfield_essence_recognizer.services.changelog_service import load_changelog
 from endfield_essence_recognizer.services.system_service import SystemService
 from endfield_essence_recognizer.utils.log import logger
 from endfield_essence_recognizer.version import __version__
@@ -30,6 +32,12 @@ class WindowSizePayload(BaseModel):
 @router.get("/version")
 async def get_version() -> str | None:
     return __version__
+
+
+@router.get("/changelog", response_model=ChangelogResponse)
+async def get_changelog() -> ChangelogResponse:
+    """返回随安装包分发的本地更新日志，不访问网络。"""
+    return ChangelogResponse(entries=load_changelog())
 
 
 @router.post("/exit")
