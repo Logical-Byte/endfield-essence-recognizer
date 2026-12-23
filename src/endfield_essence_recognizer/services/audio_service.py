@@ -322,9 +322,13 @@ class AudioService:
                 with wave.open(str(file_path), "rb") as reader:
                     frame_rate = reader.getframerate()
                     if frame_rate <= 0:
+                        logger.warning(
+                            "Invalid sound frame rate {}: {}", frame_rate, resource.path
+                        )
                         return None
                     return max(1, round(reader.getnframes() * 1000 / frame_rate))
-        except Exception:
+        except Exception as e:
+            logger.warning("Failed to read sound duration {}: {}", resource.path, e)
             return None
 
     def _play_event(self, event: SoundEvent) -> None:

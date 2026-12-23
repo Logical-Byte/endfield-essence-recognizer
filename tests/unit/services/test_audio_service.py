@@ -314,6 +314,46 @@ def test_audio_service_stop(mock_winsound, profile, tmp_path):
 
 
 @patch("endfield_essence_recognizer.services.audio_service.logger")
+def test_audio_service_preview_zero_framerate_reports_unknown_duration(
+    mock_logger, profile, tmp_path
+):
+    zero_framerate = tmp_path / "zero.wav"
+    write_test_wav(zero_framerate)
+    data = bytearray(zero_framerate.read_bytes())
+    data[24:28] = (0).to_bytes(4, "little")
+    zero_framerate.write_bytes(data)
+    service, _setting = make_service(profile, tmp_path, sound_volume=100)
+
+    with patch(WINSOUND_PATH):
+        played, message, duration_ms = service.preview(
+            SoundEvent.START, str(zero_framerate)
+        )
+
+    assert played is True
+    assert message == ""
+    assert duration_ms is None
+    mock_logger.warning.assert_called()
+    assert "frame rate" in mock_logger.warning.call_args[0][0]
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
+def test_audio_service_duration_read_failure_is_logged(mock_logger, profile, tmp_path):
+    service, _setting = make_service(profile, tmp_path)
+
+    with patch(
+        "endfield_essence_recognizer.services.audio_service.wave.open",
+        side_effect=OSError("broken wav"),
+    ):
+        duration_ms = service._resource_duration_ms(
+            SoundResource(tmp_path / "audio1.wav")
+        )
+
+    assert duration_ms is None
+    mock_logger.warning.assert_called()
+    assert "Failed to read sound duration" in mock_logger.warning.call_args[0][0]
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
 @patch(WINSOUND_PATH)
 def test_audio_service_play_error_is_logged(
     mock_winsound, mock_logger, profile, tmp_path
