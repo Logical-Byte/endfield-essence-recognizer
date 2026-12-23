@@ -969,3 +969,22 @@ def test_frontend_config_version_matches_backend():
         f"请将 frontend/src/pages/settings.vue 中的 version 改为 {backend_version}，"
         f"或更新 UserSetting._VERSION 以匹配前端。"
     )
+
+
+def test_frontend_complete_sound_default_is_disabled():
+    """确保前端完成提示音默认关闭，且读取 false 时不会被吞成 true。"""
+    from pathlib import Path
+
+    settings_vue = (
+        Path(__file__).resolve().parent.parent
+        / "frontend"
+        / "src"
+        / "pages"
+        / "settings.vue"
+    )
+    assert settings_vue.exists(), f"找不到前端设置页面: {settings_vue}"
+
+    content = settings_vue.read_text(encoding="utf-8")
+
+    assert "const completeSoundEnabled = ref(false)" in content
+    assert "completeSoundEnabled.value = complete_sound_enabled === true" in content
