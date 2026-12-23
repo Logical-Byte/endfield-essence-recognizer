@@ -1,0 +1,97 @@
+import { ref } from 'vue'
+import { clampNumber } from '@/utils/clamp'
+
+export const SCAN_CLICK_DELAY_DEFAULT_MS = 300
+export const SCAN_CLICK_DELAY_MIN_MS = 0
+export const SCAN_CLICK_DELAY_MAX_MS = 5000
+export const SCAN_CLICK_DELAY_DEBOUNCE_MS = 500
+
+/**
+ * 设置页「点击基质后的等待时间」输入状态。
+ *
+ * 输入框里的值（input）与已提交、参与整份配置自动保存的值（value）分开：
+ * 手动输入按防抖提交，失焦/按钮立即提交；非法输入回退到已提交值，越界值
+ * 收敛到允许范围。
+ */
+export function useScanClickDelay() {
+  /** 输入框里正在编辑的值，可能尚未提交 */
+  const input = ref<number | string>(SCAN_CLICK_DELAY_DEFAULT_MS)
+  /** 已提交、参与自动保存的值 */
+  const value = ref(SCAN_CLICK_DELAY_DEFAULT_MS)
+  let commitTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearCommitTimer(): void {
+    if (commitTimer !== null) {
+      clearTimeout(commitTimer)
+      commitTimer = null
+    }
+  }
+
+  /** 提交当前输入值；非法输入回退到已保存值，越界值收敛到允许范围。 */
+  function commit(nextValue: number | string = input.value): void {
+    clearCommitTimer()
+    const next = clampNumber(
+      nextValue,
+      SCAN_CLICK_DELAY_MIN_MS,
+      SCAN_CLICK_DELAY_MAX_MS,
+      value.value,
+    )
+    input.value = next
+    value.value = next
+  }
+
+  function onInput(nextValue: string | number | null): void {
+    input.value = nextValue ?? ''
+    clearCommitTimer()
+    // 手动输入时防抖，避免每敲一位就保存一次并刷屏后端访问日志。
+    commitTimer = setTimeout(() => {
+      commitTimer = null
+      commit()
+    }, SCAN_CLICK_DELAY_DEBOUNCE_MS)
+  }
+
+  function adjust(delta: number): void {
+    const current = clampNumber(
+      input.value,
+      SCAN_CLICK_DELAY_MIN_MS,
+      SCAN_CLICK_DELAY_MAX_MS,
+      value.value,
+    )
+    commit(current + delta)
+  }
+
+  function reset(): void {
+    commit(SCAN_CLICK_DELAY_DEFAULT_MS)
+  }
+
+  /** 从后端配置加载值；0 是合法值，缺省才回退默认值。 */
+  function load(raw: number | null | undefined): void {
+    clearCommitTimer()
+    value.value = clampNumber(
+      raw ?? SCAN_CLICK_DELAY_DEFAULT_MS,
+      SCAN_CLICK_DELAY_MIN_MS,
+      SCAN_CLICK_DELAY_MAX_MS,
+      SCAN_CLICK_DELAY_DEFAULT_MS,
+    )
+    input.value = value.value
+  }
+
+  /** 提交防抖中尚未落盘的值；有变化返回 true，无变化或没有等待中的输入返回 false。 */
+  function flushPending(): boolean {
+    if (commitTimer === null) return false
+    const previous = value.value
+    commit()
+    return value.value !== previous
+  }
+
+  return {
+    input,
+    value,
+    load,
+    commit,
+    onInput,
+    adjust,
+    reset,
+    flushPending,
+  }
+}

@@ -1396,6 +1396,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
+import {
+  SCAN_CLICK_DELAY_MAX_MS,
+  SCAN_CLICK_DELAY_MIN_MS,
+  useScanClickDelay,
+} from '@/composables/useScanClickDelay'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
 import { useSoundSettings } from '@/composables/useSoundSettings'
 import { useToast } from '@/composables/useToast'
@@ -1471,10 +1476,16 @@ function newCustomStat(): CustomStat {
 type TreasureMatchMode = 'only' | 'all' | 'any' | 'sum'
 type SumMode = 'level' | 'weighted' | 'grease'
 
-const SCAN_CLICK_DELAY_DEFAULT_MS = 300
-const SCAN_CLICK_DELAY_MIN_MS = 0
-const SCAN_CLICK_DELAY_MAX_MS = 5000
-const SCAN_CLICK_DELAY_DEBOUNCE_MS = 500
+const {
+  input: scanClickDelayInput,
+  value: scanClickDelayMs,
+  load: loadScanClickDelay,
+  commit: commitScanClickDelay,
+  onInput: onScanClickDelayInput,
+  adjust: adjustScanClickDelay,
+  reset: resetScanClickDelay,
+  flushPending: flushScanClickDelay,
+} = useScanClickDelay()
 
 const selectedWeaponIds = ref<string[]>([])
 const treasureEssenceStats = ref<CustomStat[]>([])
@@ -1483,11 +1494,6 @@ const trashAction = ref('unlock')
 const nonFiveStarBehavior = ref('process')
 const autoPageFlip = ref(true)
 const fixGridRowOffsetAfterPageFlip = ref(true)
-/** 输入框里正在编辑的值，可能尚未提交 */
-const scanClickDelayInput = ref<number | string>(SCAN_CLICK_DELAY_DEFAULT_MS)
-/** 已提交、参与自动保存的值 */
-const scanClickDelayMs = ref(SCAN_CLICK_DELAY_DEFAULT_MS)
-let scanClickDelayCommitTimer: ReturnType<typeof setTimeout> | null = null
 const skipLockedEssence = ref(false)
 const skipDeprecatedEssence = ref(false)
 const highLevelTreasureEnabled = ref(false)
@@ -1831,56 +1837,9 @@ async function previewSound(event: SoundEvent, sound: string) {
   }
 }
 
-function clearScanClickDelayCommitTimer() {
-  if (scanClickDelayCommitTimer !== null) {
-    clearTimeout(scanClickDelayCommitTimer)
-    scanClickDelayCommitTimer = null
-  }
-}
-
-/** 提交当前输入值；非法输入回退到已保存值，越界值收敛到允许范围。 */
-function commitScanClickDelay(value: number | string = scanClickDelayInput.value) {
-  clearScanClickDelayCommitTimer()
-  const next = clampNumber(
-    value,
-    SCAN_CLICK_DELAY_MIN_MS,
-    SCAN_CLICK_DELAY_MAX_MS,
-    scanClickDelayMs.value,
-  )
-  scanClickDelayInput.value = next
-  scanClickDelayMs.value = next
-}
-
-function onScanClickDelayInput(value: string | number | null) {
-  scanClickDelayInput.value = value ?? ''
-  clearScanClickDelayCommitTimer()
-  // 手动输入时防抖，避免每敲一位就保存一次并刷屏后端访问日志。
-  scanClickDelayCommitTimer = setTimeout(() => {
-    scanClickDelayCommitTimer = null
-    commitScanClickDelay()
-  }, SCAN_CLICK_DELAY_DEBOUNCE_MS)
-}
-
-function adjustScanClickDelay(delta: number) {
-  const current = clampNumber(
-    scanClickDelayInput.value,
-    SCAN_CLICK_DELAY_MIN_MS,
-    SCAN_CLICK_DELAY_MAX_MS,
-    scanClickDelayMs.value,
-  )
-  commitScanClickDelay(current + delta)
-}
-
-function resetScanClickDelay() {
-  commitScanClickDelay(SCAN_CLICK_DELAY_DEFAULT_MS)
-}
-
 onUnmounted(() => {
   // 防抖等待期间离开页面时补提交，避免刚输入的值丢失。
-  if (scanClickDelayCommitTimer === null) return
-  const previous = scanClickDelayMs.value
-  commitScanClickDelay()
-  if (scanClickDelayMs.value !== previous) {
+  if (flushScanClickDelay()) {
     void postConfig()
   }
 })
@@ -2060,13 +2019,7 @@ async function getConfig() {
   nonFiveStarBehavior.value = non_five_star_behavior || 'process'
   autoPageFlip.value = auto_page_flip !== undefined ? auto_page_flip : true
   fixGridRowOffsetAfterPageFlip.value = fix_grid_row_offset_after_page_flip !== false
-  scanClickDelayMs.value = clampNumber(
-    scan_click_delay_ms ?? SCAN_CLICK_DELAY_DEFAULT_MS,
-    SCAN_CLICK_DELAY_MIN_MS,
-    SCAN_CLICK_DELAY_MAX_MS,
-    SCAN_CLICK_DELAY_DEFAULT_MS,
-  )
-  scanClickDelayInput.value = scanClickDelayMs.value
+  loadScanClickDelay(scan_click_delay_ms)
   skipLockedEssence.value = skip_locked_essence === true
   skipDeprecatedEssence.value = skip_deprecated_essence === true
   windowSizeMode.value =
