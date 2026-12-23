@@ -236,27 +236,58 @@ def execute_release(
         )
         return
 
-    _write_file(pyproject_path, new_pyproject, label="pyproject.toml")
-    _run_uv_sync(root)
-    _write_file(changelog_path, new_changelog, label="CHANGELOG.md")
-    _run_git(
-        root,
-        ["add", "--", "pyproject.toml", "uv.lock", "CHANGELOG.md"],
-    )
-    _run_git(root, ["commit", "-m", f"chore: release {normalized}"])
-
     tag = f"v{normalized}"
-    _run_git(root, ["tag", tag])
-    _run_git(
-        root,
-        [
-            "push",
-            "--atomic",
-            REMOTE_NAME,
-            f"HEAD:refs/heads/{RELEASE_BRANCH}",
-            f"refs/tags/{tag}",
-        ],
-    )
+    original_head = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
+    uv_lock_path = root / "uv.lock"
+    snapshots: list[tuple[Path, str | None, str]] = [
+        (pyproject_path, pyproject_text, "pyproject.toml"),
+        (changelog_path, changelog_text, "CHANGELOG.md"),
+        (uv_lock_path, _read_optional_file(uv_lock_path, label="uv.lock"), "uv.lock"),
+    ]
+    git_touched = False
+    tagged = False
+    release_commit: str | None = None
+    try:
+        _write_file(pyproject_path, new_pyproject, label="pyproject.toml")
+        _run_uv_sync(root)
+        _write_file(changelog_path, new_changelog, label="CHANGELOG.md")
+        git_touched = True
+        _run_git(
+            root,
+            ["add", "--", "pyproject.toml", "uv.lock", "CHANGELOG.md"],
+        )
+        _run_git(root, ["commit", "-m", f"chore: release {normalized}"])
+        release_commit = _run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
+        _run_git(root, ["tag", tag])
+        tagged = True
+        _run_git(
+            root,
+            [
+                "push",
+                "--atomic",
+                REMOTE_NAME,
+                f"HEAD:refs/heads/{RELEASE_BRANCH}",
+                f"refs/tags/{tag}",
+            ],
+        )
+    except Exception as exc:
+        try:
+            rollback_problems = _rollback_release(
+                root,
+                original_head=original_head,
+                release_commit=release_commit,
+                tag=tag,
+                tagged=tagged,
+                git_touched=git_touched,
+                snapshots=snapshots,
+            )
+        except Exception as rollback_exc:
+            rollback_problems = [f"回滚执行异常：{rollback_exc}"]
+        if rollback_problems:
+            raise ReleaseError(
+                f"{exc}\n回滚未完全成功：\n" + "\n".join(rollback_problems)
+            ) from exc
+        raise
     print(f"已推送 v{normalized}，tag 将触发构建与发布工作流。")
 
 
@@ -356,6 +387,9 @@ def _ensure_release_preconditions(version: str, root: Path) -> None:
     if status.strip():
         raise ReleaseError("工作区不干净，请先提交或暂存所有改动")
 
+    if _find_uv_path() is None:
+        raise ReleaseError("未找到 uv 命令，无法执行 uv sync")
+
     tag = f"v{version}"
     if _run_git(root, ["tag", "--list", tag]).stdout.strip():
         raise ReleaseError(f"本地已存在 tag {tag}")
@@ -410,7 +444,7 @@ def _run_git(
 
 def _run_uv_sync(root: Path) -> None:
     """在项目根目录执行 uv sync，同步 uv.lock 与本地环境。"""
-    uv_path = shutil.which("uv")
+    uv_path = _find_uv_path()
     if uv_path is None:
         raise ReleaseError("未找到 uv 命令，无法同步 uv.lock")
     try:
@@ -419,6 +453,69 @@ def _run_uv_sync(root: Path) -> None:
         raise ReleaseError(f"无法执行 uv sync：{exc}") from exc
     if result.returncode != 0:
         raise ReleaseError("uv sync 失败")
+
+
+def _find_uv_path() -> str | None:
+    """返回可执行的 uv 路径；找不到时返回 None。"""
+    return shutil.which("uv")
+
+
+def _rollback_release(
+    root: Path,
+    *,
+    original_head: str,
+    release_commit: str | None,
+    tag: str,
+    tagged: bool,
+    git_touched: bool,
+    snapshots: Sequence[tuple[Path, str | None, str]],
+) -> list[str]:
+    """撤销本轮发版产生的本地 tag、提交与文件改动，返回未清理的问题。"""
+    problems: list[str] = []
+    if tagged:
+        result = _run_git(root, ["tag", "-d", tag], check=False)
+        if result.returncode != 0:
+            details = (result.stderr or result.stdout).strip()
+            problems.append(f"删除本地 tag {tag} 失败：{details or '未知错误'}")
+
+    files_restorable = True
+    if git_touched:
+        current_head_result = _run_git(root, ["rev-parse", "HEAD"], check=False)
+        current_head = current_head_result.stdout.strip()
+        expected_heads = {original_head}
+        if release_commit:
+            expected_heads.add(release_commit)
+        if current_head_result.returncode != 0 or current_head not in expected_heads:
+            problems.append(
+                "无法确认当前 HEAD 仍是本轮发版提交，未自动回滚，请人工检查"
+            )
+            files_restorable = False
+        else:
+            reset_result = _run_git(
+                root, ["reset", "--hard", original_head], check=False
+            )
+            if reset_result.returncode != 0:
+                details = (reset_result.stderr or reset_result.stdout).strip()
+                problems.append(f"git reset 回滚本地提交失败：{details or '未知错误'}")
+                files_restorable = False
+
+    if files_restorable:
+        for path, content, label in snapshots:
+            try:
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _write_file(path, content, label=label)
+            except (OSError, ReleaseError) as exc:
+                problems.append(f"恢复 {label} 失败：{exc}")
+    return problems
+
+
+def _read_optional_file(path: Path, *, label: str) -> str | None:
+    """读取可选文件；文件不存在时返回 None。"""
+    if not path.exists():
+        return None
+    return _read_file(path, label=label)
 
 
 def _read_file(path: Path, *, label: str) -> str:

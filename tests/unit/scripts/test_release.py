@@ -351,3 +351,92 @@ def test_execute_release_rejects_existing_tag(
 
     with pytest.raises(ReleaseError, match="本地已存在 tag"):
         execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+
+def test_execute_release_checks_uv_before_writing(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(release_module, "_find_uv_path", lambda: None)
+
+    with pytest.raises(ReleaseError, match="uv"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+
+
+def test_execute_release_rolls_back_when_uv_sync_fails(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    original_uv_lock = (repo / "uv.lock").read_text(encoding="utf-8")
+
+    def fail_uv_sync(root: Path) -> None:
+        (root / "uv.lock").write_text("partial update\n", encoding="utf-8")
+        raise ReleaseError("uv sync 模拟失败")
+
+    monkeypatch.setattr(release_module, "_run_uv_sync", fail_uv_sync)
+
+    with pytest.raises(ReleaseError, match="uv sync 模拟失败"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert (repo / "uv.lock").read_text(encoding="utf-8") == original_uv_lock
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+    assert _git(repo, "rev-parse", "HEAD") == _git(
+        remote, "rev-parse", "refs/heads/dev"
+    )
+
+
+def test_execute_release_rolls_back_when_push_fails(
+    release_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, remote = release_repo
+    original_head = _git(repo, "rev-parse", "HEAD")
+    original_run_git = release_module._run_git
+
+    def fail_push(
+        root: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "push":
+            raise ReleaseError("push 模拟失败")
+        return original_run_git(root, args, check=check)
+
+    monkeypatch.setattr(release_module, "_run_uv_sync", _noop_uv_sync)
+    monkeypatch.setattr(release_module, "_run_git", fail_push)
+
+    with pytest.raises(ReleaseError, match="push 模拟失败"):
+        execute_release("1.6.0", repo, today=_RELEASE_DATE)
+
+    assert (
+        read_pyproject_version((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        == "1.5.0"
+    )
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == _CHANGELOG
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "tag", "--list", "v1.6.0") == ""
+    assert _git(repo, "rev-parse", "HEAD") == _git(
+        remote, "rev-parse", "refs/heads/dev"
+    )
