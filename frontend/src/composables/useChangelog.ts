@@ -70,7 +70,8 @@ async function checkForChangelogUpdate(): Promise<void> {
   if (!currentVersion) return
 
   const current = normalizeVersion(currentVersion)
-  const lastSeen = normalizeVersion(safeLoadJson<string>(CHANGELOG_LAST_SEEN_STORAGE_KEY, ''))
+  const storedLastSeen = safeLoadJson<unknown>(CHANGELOG_LAST_SEEN_STORAGE_KEY, '')
+  const lastSeen = typeof storedLastSeen === 'string' ? normalizeVersion(storedLastSeen) : ''
   if (lastSeen === current) return
 
   const entries = selectUpdateEntries(changelogEntries.value, current, lastSeen)

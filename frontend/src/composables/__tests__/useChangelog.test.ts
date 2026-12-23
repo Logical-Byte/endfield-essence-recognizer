@@ -127,6 +127,19 @@ describe('useChangelog', () => {
     expect(changelogDialogEntries.value.map((entry) => entry.version)).toEqual(['1.6.0', '1.5.0'])
   })
 
+  it.each(['null', '123', '{}'])(
+    '已读版本为非字符串 JSON（%s）时按未记录处理',
+    async (storedValue) => {
+      storage.set('changelogLastSeenVersion', storedValue)
+      mockApi()
+      const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+      await expect(checkForChangelogUpdate()).resolves.toBeUndefined()
+
+      expect(changelogDialogOpen.value).toBe(true)
+    },
+  )
+
   it('日志接口失败时不弹窗也不记录版本', async () => {
     storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
     fetchMock.mockRejectedValueOnce(new Error('backend unavailable'))
