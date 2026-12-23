@@ -27,6 +27,7 @@ def test_prepare_browser_viewport_resizes_to_target(monkeypatch):
     restore_calls: list[int] = []
     exit_calls: list[int] = []
     move_calls: list[int] = []
+    sleeps: list[float] = []
 
     def set_client_size(actual_hwnd: int, width: int, height: int) -> None:
         frame_measurements.append((actual_hwnd, width, height))
@@ -47,7 +48,7 @@ def test_prepare_browser_viewport_resizes_to_target(monkeypatch):
     monkeypatch.setattr(browser, "_exit_fullscreen", exit_calls.append)
     monkeypatch.setattr(browser, "_move_into_work_area", move_calls.append)
     monkeypatch.setattr(browser, "_SIZE_SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(browser.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(browser.time, "sleep", sleeps.append)
 
     result = browser.prepare_browser_viewport(window)
 
@@ -56,12 +57,14 @@ def test_prepare_browser_viewport_resizes_to_target(monkeypatch):
     assert restore_calls == [hwnd, hwnd]
     assert exit_calls == [hwnd]
     assert move_calls == [hwnd]
+    assert sleeps[-1] == browser._CONTENT_SETTLE_SECONDS
 
 
 def test_prepare_browser_viewport_keeps_target_size(monkeypatch):
     hwnd = 100
     window = MagicMock()
     resize_calls: list[tuple[int, int, int]] = []
+    sleeps: list[float] = []
 
     monkeypatch.setattr(browser, "_get_window_hwnd", lambda _window: hwnd)
     monkeypatch.setattr(browser, "_client_size", lambda _hwnd: (1280, 841))
@@ -82,12 +85,13 @@ def test_prepare_browser_viewport_keeps_target_size(monkeypatch):
     monkeypatch.setattr(browser, "_exit_fullscreen", lambda _hwnd: None)
     monkeypatch.setattr(browser, "_move_into_work_area", lambda _hwnd: None)
     monkeypatch.setattr(browser, "_SIZE_SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(browser.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(browser.time, "sleep", sleeps.append)
 
     result = browser.prepare_browser_viewport(window)
 
     assert result.region == Region(Point(0, 121), Point(1280, 841))
     assert resize_calls == []
+    assert browser._CONTENT_SETTLE_SECONDS not in sleeps
 
 
 def test_prepare_browser_viewport_missing_viewport_raises(monkeypatch):
@@ -217,7 +221,7 @@ def test_exit_fullscreen_skips_when_windowed(monkeypatch):
     monkeypatch.setattr(browser, "_activate_window", activate_calls.append)
     monkeypatch.setattr(browser, "_hold_escape", hold_calls.append)
 
-    browser._exit_fullscreen(100)
+    assert browser._exit_fullscreen(100) is False
 
     assert activate_calls == []
     assert hold_calls == []
@@ -232,7 +236,7 @@ def test_exit_fullscreen_holds_escape(monkeypatch):
     monkeypatch.setattr(browser, "_hold_escape", hold_calls.append)
     monkeypatch.setattr(browser.time, "sleep", lambda _seconds: None)
 
-    browser._exit_fullscreen(100)
+    assert browser._exit_fullscreen(100) is True
 
     assert activate_calls == [100]
     assert hold_calls == [browser._FULLSCREEN_EXIT_HOLD_SECONDS]

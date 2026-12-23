@@ -31,6 +31,7 @@ CLOUD_VIEWPORT_HEIGHT = 720
 _PREPARE_TIMEOUT_SECONDS = 5.0
 _POLL_INTERVAL_SECONDS = 0.05
 _SIZE_SETTLE_SECONDS = 0.3
+_CONTENT_SETTLE_SECONDS = 0.5
 _FULLSCREEN_EXIT_HOLD_SECONDS = 3.0
 _KEYEVENTF_KEYUP = 0x0002
 _VK_ESCAPE = 0x1B
@@ -47,16 +48,17 @@ def _wait_until(ready: Callable[[], bool], *, timeout: float, message: str) -> N
     raise UnsupportedResolutionError(message)
 
 
-def _restore_to_normal(hwnd: int) -> None:
-    """恢复最小化或最大化的浏览器窗口，为调整视口尺寸做准备。"""
+def _restore_to_normal(hwnd: int) -> bool:
+    """恢复最小化或最大化的浏览器窗口，返回是否执行了恢复。"""
     if not (_is_minimized(hwnd) or _is_maximized(hwnd)):
-        return
+        return False
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     _wait_until(
         lambda: not _is_minimized(hwnd) and not _is_maximized(hwnd),
         timeout=2.0,
         message="恢复云·终末地浏览器窗口超时。",
     )
+    return True
 
 
 def _is_minimized(hwnd: int) -> bool:
@@ -119,10 +121,10 @@ def _hold_escape(seconds: float) -> None:
         win32api.keybd_event(_VK_ESCAPE, scan_code, _KEYEVENTF_KEYUP, 0)
 
 
-def _exit_fullscreen(hwnd: int) -> None:
-    """退出浏览器全屏；失败时抛出可展示给用户的异常。"""
+def _exit_fullscreen(hwnd: int) -> bool:
+    """退出浏览器全屏并返回是否执行了退出。"""
     if not _is_fullscreen(hwnd):
-        return
+        return False
     _activate_window(hwnd)
     logger.debug("长按 Esc 退出云·终末地浏览器全屏。")
     _hold_escape(_FULLSCREEN_EXIT_HOLD_SECONDS)
@@ -136,6 +138,7 @@ def _exit_fullscreen(hwnd: int) -> None:
         raise UnsupportedResolutionError(
             "无法退出云·终末地浏览器全屏，请手动退出后重试。"
         ) from exc
+    return True
 
 
 def _set_client_size(hwnd: int, width: int, height: int) -> None:
@@ -220,9 +223,9 @@ def prepare_browser_viewport(
         raise UnsupportedResolutionError("找不到云·终末地浏览器窗口。") from exc
 
     try:
-        _restore_to_normal(hwnd)
-        _exit_fullscreen(hwnd)
-        _restore_to_normal(hwnd)
+        changed = _restore_to_normal(hwnd)
+        changed = _exit_fullscreen(hwnd) or changed
+        changed = _restore_to_normal(hwnd) or changed
 
         deadline = time.monotonic() + _PREPARE_TIMEOUT_SECONDS
         stable_since: float | None = None
@@ -254,6 +257,7 @@ def prepare_browser_viewport(
             else:
                 stable_since = None
                 _set_client_size(hwnd, target_client_width, target_client_height)
+                changed = True
             time.sleep(_POLL_INTERVAL_SECONDS)
         else:
             raise UnsupportedResolutionError(
@@ -274,6 +278,10 @@ def prepare_browser_viewport(
             width,
             height,
         )
+        if changed:
+            # 浏览器窗口尺寸改变后，云游戏视频流可能需要一点时间重新渲染；
+            # 立即识别容易抓到旧尺寸或过渡中的画面。
+            time.sleep(_CONTENT_SETTLE_SECONDS)
         return final_viewport
     except UnsupportedResolutionError:
         raise
