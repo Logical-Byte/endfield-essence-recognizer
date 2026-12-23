@@ -133,6 +133,8 @@ _MIGRATIONS: ClassVar[dict[int, Any]] = {
 
 只涉及文档、测试、重构、依赖或 CI，且没有用户可见变化时，无需填写更新日志；PR 模板中有对应的确认项。版本号和日期的归档由维护者发版时自动完成，贡献者不要把「未发布」改成版本标题。
 
+自动化发布只支持稳定版 tag `vX.Y.Z`；预发布或实验 tag 不会触发构建工作流。
+
 ---
 
 ## 审核与接受标准
@@ -403,7 +405,7 @@ uv run python scripts/generate_manifest.py --dist-dir dist/endfield-essence-reco
 确认当前位于 `dev` 分支、工作区干净，且已同步远端 `dev`。在仓库根目录执行：
 
 ```bash
-# 可选：先检查并预览将执行的步骤
+# 可选：做本地前置检查并预览将执行的步骤（不联网校验远端同步与远端 tag）
 uv run python scripts/release.py X.Y.Z --dry-run
 
 # 更新版本号、整理 CHANGELOG、提交、打标签并推送
@@ -418,7 +420,7 @@ uv run python scripts/release.py X.Y.Z
 4. 提交 `pyproject.toml`、`uv.lock`、`CHANGELOG.md`，提交信息为 `chore: release X.Y.Z`；
 5. 创建 tag `vX.Y.Z`，并将 `dev` 与新 tag 一起推送。
 
-推送 tag 后，GitHub Actions 会自动构建并创建 Release。构建工作流会在打包前校验 tag、`pyproject.toml` 的版本号和 `CHANGELOG.md` 的版本段是否一致；如果绕过脚本手动发版且遗漏了更新日志，构建会直接失败。
+其中任意一步失败，脚本会回滚本轮写入的文件、创建的本地提交与 tag。推送 tag 后，GitHub Actions 会自动构建并创建 Release。构建工作流会在打包前校验 tag、`pyproject.toml` 的版本号和 `CHANGELOG.md` 的版本段是否一致；如果绕过脚本手动发版且遗漏了更新日志，构建会直接失败。
 
 ### 3. 等待工作流自动完成
 

@@ -1,4 +1,4 @@
-﻿# 热更新功能说明
+# 热更新功能说明
 
 ## 功能概述
 
@@ -472,7 +472,7 @@ cargo test --manifest-path updater/Cargo.toml
 
 ### CI 自动化（推荐）
 
-推送以 `v` 开头的 tag 后，`build-and-release.yml` 会自动完成以下步骤：
+推送稳定版 tag `vX.Y.Z` 后（只有该格式会触发，预发布 tag 不自动构建），`build-and-release.yml` 会先校验 `pyproject.toml` 的版本号与 `CHANGELOG.md` 中对应的 `## vX.Y.Z - YYYY-MM-DD` 小节（由 `scripts/release.py --check` 执行），校验失败会直接停止发布，然后自动完成以下步骤：
 
 1. 构建 Rust updater（`cargo build --release`）。
 2. PyInstaller 打包并复制 updater 到 `_internal/`。
@@ -486,7 +486,9 @@ cargo test --manifest-path updater/Cargo.toml
 
 ### 本地手动发布
 
-1. 更新 `pyproject.toml` 中的版本号。
+推荐直接使用 `uv run python scripts/release.py X.Y.Z` 完成版本号、`uv.lock`、`CHANGELOG.md` 归档与推送。如果只手工构建发布产物，先完成版本与更新日志准备：
+
+1. 更新 `pyproject.toml` 中的版本号并执行 `uv sync` 同步 `uv.lock`；将 `CHANGELOG.md` 顶部的「未发布」归档为 `## vX.Y.Z - YYYY-MM-DD` 并补回空的「未发布」小节（推送 tag 时工作流会校验该小节，缺失或为空会失败）。
 2. 构建前端产物。
 3. 构建发布版 updater：`cargo build --release --manifest-path updater/Cargo.toml`。
 4. 使用 PyInstaller 构建应用，`main.spec` 会复制发布版 updater 到 dist 的 `_internal` 目录。
