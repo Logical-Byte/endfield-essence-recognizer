@@ -141,4 +141,15 @@ describe('useScanClickDelay', () => {
     vi.advanceTimersByTime(SCAN_CLICK_DELAY_DEBOUNCE_MS)
     expect(value.value).toBe(1234)
   })
+
+  it('dispose 丢弃等待中的输入，之后不再提交', () => {
+    const { dispose, input, onInput, value } = useScanClickDelay()
+
+    onInput('1200')
+    dispose()
+
+    vi.advanceTimersByTime(SCAN_CLICK_DELAY_DEBOUNCE_MS)
+    expect(value.value).toBe(SCAN_CLICK_DELAY_DEFAULT_MS)
+    expect(input.value).toBe('1200')
+  })
 })

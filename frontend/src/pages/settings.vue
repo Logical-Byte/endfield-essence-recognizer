@@ -1485,7 +1485,13 @@ const {
   adjust: adjustScanClickDelay,
   reset: resetScanClickDelay,
   flushPending: flushScanClickDelay,
+  dispose: disposeScanClickDelay,
 } = useScanClickDelay()
+
+/** 配置是否已成功加载；未加载完成时不得把默认值整份写回后端。 */
+let configLoaded = false
+let settingsUnmounted = false
+let stopConfigWatch: (() => void) | null = null
 
 const selectedWeaponIds = ref<string[]>([])
 const treasureEssenceStats = ref<CustomStat[]>([])
@@ -1837,13 +1843,6 @@ async function previewSound(event: SoundEvent, sound: string) {
   }
 }
 
-onUnmounted(() => {
-  // 防抖等待期间离开页面时补提交，避免刚输入的值丢失。
-  if (flushScanClickDelay()) {
-    void postConfig()
-  }
-})
-
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
   return {
@@ -2122,6 +2121,16 @@ async function postConfig() {
   })
 }
 
+function startConfigWatch() {
+  stopConfigWatcher()
+  stopConfigWatch = watch(config, postConfig, { deep: true })
+}
+
+function stopConfigWatcher() {
+  stopConfigWatch?.()
+  stopConfigWatch = null
+}
+
 /** 按当前选择的模式把窗口调整为对应尺寸，无需重启程序。 */
 async function applyWindowSize() {
   const size =
@@ -2196,9 +2205,26 @@ async function startPolling() {
 
 onMounted(async () => {
   await Promise.all([loadBuiltinSounds(), getConfig()])
+  // 卸载后才加载完成的配置不再装 watcher/轮询，避免残留监听继续保存。
+  if (settingsUnmounted) return
+  configLoaded = true
   // 先装 watcher，避免首轮武器数量请求等待期间改设置却不会保存
-  watch(config, postConfig, { deep: true })
+  startConfigWatch()
   await startPolling()
+})
+
+onUnmounted(() => {
+  settingsUnmounted = true
+  stopConfigWatcher()
+  if (!configLoaded) {
+    // 配置未加载完成（或加载失败）时不能用默认值整份回写。
+    disposeScanClickDelay()
+    return
+  }
+  // 防抖等待期间离开页面时补提交，避免刚输入的值丢失；watcher 已停止，只保存一次。
+  if (flushScanClickDelay()) {
+    void postConfig()
+  }
 })
 </script>
 

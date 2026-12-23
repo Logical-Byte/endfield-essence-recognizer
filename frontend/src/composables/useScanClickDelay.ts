@@ -84,6 +84,11 @@ export function useScanClickDelay() {
     return value.value !== previous
   }
 
+  /** 丢弃防抖中尚未提交的输入（例如配置未加载完成就离开页面）。 */
+  function dispose(): void {
+    clearCommitTimer()
+  }
+
   return {
     input,
     value,
@@ -93,5 +98,6 @@ export function useScanClickDelay() {
     adjust,
     reset,
     flushPending,
+    dispose,
   }
 }
