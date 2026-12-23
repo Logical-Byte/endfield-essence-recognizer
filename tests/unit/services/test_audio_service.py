@@ -91,6 +91,7 @@ def test_audio_service_play_stop_and_complete(mock_winsound, profile, tmp_path):
         tmp_path,
         stop_sound="disable",
         complete_sound="audio1",
+        complete_sound_enabled=True,
         sound_volume=100,
     )
     service.play_stop()
@@ -103,6 +104,19 @@ def test_audio_service_play_stop_and_complete(mock_winsound, profile, tmp_path):
     mock_winsound.PlaySound.reset_mock()
     setting.complete_sound_enabled = False
     service.play_complete()
+    mock_winsound.PlaySound.assert_not_called()
+
+
+@patch(WINSOUND_PATH)
+def test_audio_service_complete_sound_disabled_by_default(
+    mock_winsound, profile, tmp_path
+):
+    """完成提示音默认关闭，避免升级后第一次扫描完成突然出声。"""
+    service, setting = make_service(profile, tmp_path)
+    assert setting.complete_sound_enabled is False
+
+    service.play_complete()
+
     mock_winsound.PlaySound.assert_not_called()
 
 
