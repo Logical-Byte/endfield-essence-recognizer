@@ -77,6 +77,7 @@
 | 导出宝藏基质 / 导入宝藏基质  | `MatrixExportDialog.vue` / `MatrixImportDialog.vue`       | 在“武器总览”和“宝藏基质配置”两处都能打开；操作对象是账号的宝藏基质数据，不是设置。                       |
 | 账号菜单                     | `frontend/src/components/ProfileSelector.vue`             | 顶栏右侧；切换账号、新建/重命名/删除账号、清空账号数据。                                                 |
 | 更新提示                     | `frontend/src/components/UpdateDialogs.vue`               | 顶栏更新按钮、文档页“检查更新”和启动后台检查共用。                                                       |
+| 更新日志                     | `frontend/src/components/ChangelogDialog.vue`             | 升级后首次启动弹出更新内容，文档页可查看历史日志；本地读取，不联网。                                     |
 | “识别有误？试试这些解决方案” | `index.vue` 内弹窗                                        | 含“清空数据后全量重扫”“重置所有设置到默认值”“反馈给我们”三条路径。                                       |
 
 > 说明：`WeaponOverview.vue` 的折叠面板 `value` 是字符串 `"武器总览"`，而宝藏基质页的 `openedPanels` 代码按数字 `0/1/2` 记录（注释也写“武器总览（value=0）”），二者不一致，详见第 8 节。
@@ -280,8 +281,10 @@
 | 通用与更新设置 | “代理端口” + “使用代理”                                                                       | `update_proxy`（如 `http://127.0.0.1:7890`）                                                                            | 关闭代理时提交空串。                                                                                                                                                                 |
 | 通用与更新设置 | “Mirror 酱资源 ID / CDK / 来源标识”                                                           | `update_mirrorchyan_res_id`、`update_mirrorchyan_cdk`、`update_mirrorchyan_user_agent`                                  | 只在 `cn_mirrorchyan` 流程显示；CDK 不应写进日志。                                                                                                                                   |
 | 声音设置       | “启用提示音”、音量滑块                                                                        | `sound_enabled`、`sound_volume`                                                                                         | 顶栏提示音按钮也写 `sound_enabled`（`/api/audio/sound_enabled`）；设置页回写配置时会带上当前值。                                                                                     |
-| 声音设置       | “启用开始提示音/停止提示音/完成提示音”及其下拉选择、“自定义 WAV”、“试音”                      | `start_sound_enabled`、`stop_sound_enabled`、`complete_sound_enabled`；`start_sound`、`stop_sound`、`complete_sound`    | 下拉值可为内置音频 id（`enable`、`disable`、`audio1`…）或自定义 WAV 的绝对路径；“任务完成提示音”对应扫描**自然完成**，手动停止用停止提示音。“试音”受总开关、音量与对应事件开关约束；开始/停止音默认开启，**完成提示音默认关闭**（升级后不突然出声，需用户手动开启）。 |
+| 声音设置       | “启用开始提示音/停止提示音/完成提示音”及其下拉选择、“自定义 WAV”、“试音”                      | `start_sound_enabled`、`stop_sound_enabled`、`complete_sound_enabled`；`start_sound`、`stop_sound`、`complete_sound`    | 下拉值可为内置音频 id（`enable`、`disable`、`audio1`…）或自定义 WAV 的绝对路径；“任务完成提示音”对应扫描**自然完成**，手动停止用停止提示音。“试音”受总开关、音量与对应事件开关约束。 |
 | 页面底部       | “配置版本: v12”                                                                               | `UserSetting.version`（`_VERSION`）                                                                                     | 不是应用版本；应用版本由更新/版本接口提供。                                                                                                                                          |
+
+> 声音设置默认值：开始/停止提示音默认开启，保持旧版行为；任务完成提示音默认关闭，可在设置中手动开启。
 
 ## 6. 状态 / 开关 / 动作在 UI 上的叫法
 
@@ -300,6 +303,7 @@
 | 导入方式         | “合并：按武器覆盖，文件外的条目保留” / “替换：整表以文件为准，文件外的条目会被删除”          | 前端 `ImportMode`：`merge` / `replace`；提交整表到 `/api/profiles/treasure_matrix`                            | 不是设置导入；文件里“未获得”的行不导入；“跳过”是导入解析的跳过原因，与扫描跳过无关。                                                                            |
 | 导出/导入筛选    | “导出星级”“包含满级武器（6/6/3）”“未获得的武器/基质”“仅导出参与计算的条目”“显示扫描数量角标” | 导出弹窗本地状态；非设置项                                                                                    | 导出星级与页面“显示星级”、刷取建议“筛选”互不相同；自定义基质在导出弹窗中默认不勾选。                                                                            |
 | 更新             | “发现新版本！”“已是最新版本”“检查更新失败”“更新下载”“更新包完整性校验失败”                   | `useUpdateChecker.ts`、`UpdateDialogs.vue`                                                                    | “稍后提醒/一键更新/取消/继续安装”等；SHA-256 不一致时可选择继续安装。                                                                                           |
+| 更新日志         | “更新内容”“更新日志”“未发布”                                                                 | `useChangelog.ts`、`ChangelogDialog.vue`、`/api/changelog`                                                    | 读取随安装包分发的 `CHANGELOG.md`；升级后首次启动提示，已读版本存 `localStorage['changelogLastSeenVersion']`；不访问网络。                                      |
 | 账号操作         | “切换账号”“新建账号”“重命名账号”“删除账号”“清空数据”                                         | `ProfileSelector.vue`、`/api/profiles/*`                                                                      | “清空数据”清空 `treasure_matrix` 与 `weapon_priorities`，保留账号与展示偏好；“删除账号”才删除 profile；默认账号不可删除。                                       |
 
 ## 7. AI 容易误解的地方（速查）

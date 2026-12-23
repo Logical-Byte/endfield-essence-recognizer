@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetChangelogForTests, useChangelog } from '../useChangelog'
+
+function mockResponse(body: unknown, ok = true, status = 200): Response {
+  return {
+    ok,
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response
+}
+
+const entries = [
+  {
+    version: null,
+    date: null,
+    unreleased: true,
+    sections: [{ title: '新增', items: ['未发布内容'] }],
+  },
+  {
+    version: '1.6.0',
+    date: '2026-12-23',
+    unreleased: false,
+    sections: [{ title: '新增', items: ['新功能'] }],
+  },
+  {
+    version: '1.5.0',
+    date: '2026-11-21',
+    unreleased: false,
+    sections: [{ title: '修复', items: ['修复'] }],
+  },
+]
+
+describe('useChangelog', () => {
+  const fetchMock = vi.fn()
+  let storage: Map<string, string>
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    storage = new Map()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value)
+      },
+      removeItem: (key: string) => {
+        storage.delete(key)
+      },
+    })
+    __resetChangelogForTests()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function mockApi(version = '1.6.0'): void {
+    fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/changelog') return Promise.resolve(mockResponse({ entries }))
+      if (url === '/api/version') return Promise.resolve(mockResponse(version))
+      return Promise.reject(new Error(`unexpected url: ${url}`))
+    })
+  }
+
+  it('全新安装只记录当前版本，不弹出更新内容', async () => {
+    mockApi()
+    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+    await checkForChangelogUpdate()
+
+    expect(changelogDialogOpen.value).toBe(false)
+    expect(storage.get('changelogLastSeenVersion')).toBe('"1.6.0"')
+  })
+
+  it('升级后弹出新增版本内容，关闭后记录已读版本', async () => {
+    storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
+    mockApi()
+    const {
+      checkForChangelogUpdate,
+      changelogDialogOpen,
+      changelogDialogEntries,
+      closeChangelogDialog,
+    } = useChangelog()
+
+    await checkForChangelogUpdate()
+
+    expect(changelogDialogOpen.value).toBe(true)
+    expect(changelogDialogEntries.value.map((entry) => entry.version)).toEqual(['1.6.0'])
+
+    closeChangelogDialog()
+    expect(changelogDialogOpen.value).toBe(false)
+    expect(storage.get('changelogLastSeenVersion')).toBe('"1.6.0"')
+  })
+
+  it('已记录的当前版本不重复弹窗', async () => {
+    storage.set('changelogLastSeenVersion', JSON.stringify('1.6.0'))
+    mockApi()
+    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+    await checkForChangelogUpdate()
+
+    expect(changelogDialogOpen.value).toBe(false)
+  })
+
+  it('日志接口失败时不弹窗也不记录版本', async () => {
+    storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
+    fetchMock.mockRejectedValueOnce(new Error('backend unavailable'))
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+    await checkForChangelogUpdate()
+
+    expect(changelogDialogOpen.value).toBe(false)
+    expect(storage.get('changelogLastSeenVersion')).toBe('"1.5.0"')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('打开历史日志时展示全部条目，且不改动已读版本', async () => {
+    storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
+    mockApi()
+    const {
+      openChangelogHistory,
+      changelogDialogOpen,
+      changelogDialogEntries,
+      closeChangelogDialog,
+    } = useChangelog()
+
+    await openChangelogHistory()
+    closeChangelogDialog()
+
+    expect(changelogDialogOpen.value).toBe(false)
+    expect(changelogDialogEntries.value).toHaveLength(2)
+    expect(storage.get('changelogLastSeenVersion')).toBe('"1.5.0"')
+  })
+})

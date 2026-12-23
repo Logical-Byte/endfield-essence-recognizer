@@ -46,6 +46,9 @@
     <!-- 更新提示 -->
     <UpdateDialogs />
 
+    <!-- 更新内容与更新日志 -->
+    <ChangelogDialog />
+
     <!-- 全局操作结果提示 -->
     <ToastHost />
   </v-app>
@@ -55,10 +58,12 @@
 import { onMounted, ref } from 'vue'
 import { type RouteRecordRaw, useRoute, useRouter } from 'vue-router'
 import { useTheme } from 'vuetify'
+import ChangelogDialog from '@/components/ChangelogDialog.vue'
 import Logo from '@/components/icons/logo.vue'
 import ProfileSelector from '@/components/ProfileSelector.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import UpdateDialogs from '@/components/UpdateDialogs.vue'
+import { useChangelog } from '@/composables/useChangelog'
 import { useLogs } from '@/composables/useLogs'
 import { useProfilesEvents } from '@/composables/useProfilesEvents'
 import { useSoundSettings } from '@/composables/useSoundSettings'
@@ -92,6 +97,7 @@ useProfilesEvents()
 
 // 检查更新
 const { checkForUpdates } = useUpdateChecker()
+const { checkForChangelogUpdate } = useChangelog()
 
 const { fetchStaticData } = useStaticData()
 
@@ -127,6 +133,7 @@ onMounted(() => {
   // 初始化游戏数据
   void fetchStaticData()
   void fetchSoundEnabled()
+  void checkForChangelogUpdate()
   // 初始检查更新放到后台空闲时执行，手动点击更新按钮仍然会立即检查。
   scheduleStartupUpdateCheck()
 })
