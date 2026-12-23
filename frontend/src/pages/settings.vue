@@ -1485,6 +1485,7 @@ const {
   adjust: adjustScanClickDelay,
   reset: resetScanClickDelay,
   flushPending: flushScanClickDelay,
+  hasPending: hasPendingScanClickDelay,
   dispose: disposeScanClickDelay,
 } = useScanClickDelay()
 
@@ -2111,24 +2112,44 @@ function normalizeUpdateFlow(value: string | undefined, legacyMirror: string | u
   return 'github'
 }
 
-async function postConfig() {
+async function postConfig(options?: { keepalive?: boolean }) {
   await fetch(`/api/config`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ ...config.value, sound_enabled: soundEnabled.value }),
+    keepalive: options?.keepalive === true,
   })
 }
 
 function startConfigWatch() {
   stopConfigWatcher()
-  stopConfigWatch = watch(config, postConfig, { deep: true })
+  stopConfigWatch = watch(
+    config,
+    () => {
+      void postConfig()
+    },
+    { deep: true },
+  )
 }
 
 function stopConfigWatcher() {
   stopConfigWatch?.()
   stopConfigWatch = null
+}
+
+/** 页面真正卸载（含直接关闭窗口）时用 keepalive 补提交防抖中的输入。 */
+function handlePageHide() {
+  if (!configLoaded || settingsUnmounted) return
+  if (!hasPendingScanClickDelay()) return
+  // 先停 watcher，避免 flush 修改配置后 watcher 再发一次重复的 POST。
+  stopConfigWatcher()
+  if (flushScanClickDelay()) {
+    void postConfig({ keepalive: true })
+  }
+  // pagehide 可能只是进入 bfcache 而非真正卸载，恢复监听继续自动保存。
+  startConfigWatch()
 }
 
 /** 按当前选择的模式把窗口调整为对应尺寸，无需重启程序。 */
@@ -2203,6 +2224,10 @@ async function startPolling() {
   poll()
 }
 
+onMounted(() => {
+  window.addEventListener('pagehide', handlePageHide)
+})
+
 onMounted(async () => {
   await Promise.all([loadBuiltinSounds(), getConfig()])
   // 卸载后才加载完成的配置不再装 watcher/轮询，避免残留监听继续保存。
@@ -2215,6 +2240,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   settingsUnmounted = true
+  window.removeEventListener('pagehide', handlePageHide)
   stopConfigWatcher()
   if (!configLoaded) {
     // 配置未加载完成（或加载失败）时不能用默认值整份回写。

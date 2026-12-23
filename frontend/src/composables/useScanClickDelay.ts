@@ -84,6 +84,11 @@ export function useScanClickDelay() {
     return value.value !== previous
   }
 
+  /** 是否有防抖中尚未提交的输入。 */
+  function hasPending(): boolean {
+    return commitTimer !== null
+  }
+
   /** 丢弃防抖中尚未提交的输入（例如配置未加载完成就离开页面）。 */
   function dispose(): void {
     clearCommitTimer()
@@ -98,6 +103,7 @@ export function useScanClickDelay() {
     adjust,
     reset,
     flushPending,
+    hasPending,
     dispose,
   }
 }

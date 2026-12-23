@@ -152,4 +152,16 @@ describe('useScanClickDelay', () => {
     expect(value.value).toBe(SCAN_CLICK_DELAY_DEFAULT_MS)
     expect(input.value).toBe('1200')
   })
+
+  it('hasPending 反映是否有等待提交的输入', () => {
+    const { hasPending, onInput } = useScanClickDelay()
+
+    expect(hasPending()).toBe(false)
+
+    onInput('800')
+    expect(hasPending()).toBe(true)
+
+    vi.advanceTimersByTime(SCAN_CLICK_DELAY_DEBOUNCE_MS)
+    expect(hasPending()).toBe(false)
+  })
 })
