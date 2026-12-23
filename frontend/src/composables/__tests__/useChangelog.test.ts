@@ -52,6 +52,7 @@ describe('useChangelog', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   function mockApi(version = '1.6.0'): void {
@@ -151,6 +152,42 @@ describe('useChangelog', () => {
     expect(changelogDialogOpen.value).toBe(false)
     expect(storage.get('changelogLastSeenVersion')).toBe('"1.5.0"')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('日志接口超时会结束等待并进入错误态', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fetchMock.mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+        }),
+    )
+    const { fetchChangelog, changelogError } = useChangelog()
+
+    const pending = fetchChangelog()
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    await expect(pending).resolves.toBe(false)
+    expect(changelogError.value).toBe('读取更新日志失败，请重试')
+  })
+
+  it('版本接口超时时启动检查结束且不弹窗', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/changelog') return Promise.resolve(mockResponse({ entries }))
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+
+    const pending = checkForChangelogUpdate()
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    await expect(pending).resolves.toBeUndefined()
+    expect(changelogDialogOpen.value).toBe(false)
   })
 
   it('打开历史时加载失败显示错误态且可重试', async () => {

@@ -19,17 +19,36 @@ let fetchPromise: Promise<boolean> | null = null
 let pendingSeenVersion: string | null = null
 let dialogRequestToken = 0
 
+const API_REQUEST_TIMEOUT_MS = 10_000
+
+async function fetchJsonWithTimeout(
+  url: string,
+): Promise<{ response: Response; data: unknown }> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, { signal: controller.signal })
+    const data: unknown = await response.json()
+    return { response, data }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
 async function fetchChangelog(): Promise<boolean> {
   if (changelogLoaded.value) return true
   if (fetchPromise) return fetchPromise
   fetchPromise = (async () => {
     try {
-      const response = await fetch('/api/changelog')
+      const { response, data } = await fetchJsonWithTimeout('/api/changelog')
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
-      const result = await response.json()
-      changelogEntries.value = Array.isArray(result.entries) ? result.entries : []
+      const result = data as { entries?: unknown } | null
+      const entries = result?.entries
+      changelogEntries.value = Array.isArray(entries)
+        ? (entries as ChangelogEntry[])
+        : []
       changelogLoaded.value = true
       changelogError.value = null
       return true
@@ -46,10 +65,9 @@ async function fetchChangelog(): Promise<boolean> {
 
 async function fetchCurrentVersion(): Promise<string | null> {
   try {
-    const response = await fetch('/api/version')
+    const { response, data } = await fetchJsonWithTimeout('/api/version')
     if (!response.ok) return null
-    const version = await response.json()
-    return typeof version === 'string' && version ? version : null
+    return typeof data === 'string' && data ? data : null
   } catch (error) {
     console.warn('读取当前版本失败', error)
     return null
