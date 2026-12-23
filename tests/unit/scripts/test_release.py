@@ -358,6 +358,19 @@ def test_execute_release_commits_tags_and_pushes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo, remote = release_repo
+    original_run_git = release_module._run_git
+    git_commands: list[list[str]] = []
+
+    def record_git(
+        root: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        git_commands.append(list(args))
+        return original_run_git(root, args, check=check)
+
+    monkeypatch.setattr(release_module, "_run_git", record_git)
     monkeypatch.setattr(release_module, "_run_uv_sync", _fake_uv_sync)
 
     execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
@@ -378,6 +391,12 @@ def test_execute_release_commits_tags_and_pushes(
         ).splitlines()
     )
     assert {"pyproject.toml", "uv.lock", "CHANGELOG.md"} <= changed_files
+
+    push_commands = [command for command in git_commands if command[0] == "push"]
+    assert len(push_commands) == 1
+    assert "--atomic" in push_commands[0]
+    assert "HEAD:refs/heads/dev" in push_commands[0]
+    assert "refs/tags/v1.6.0" in push_commands[0]
 
 
 def test_execute_release_dry_run_does_not_modify_repository(
@@ -411,7 +430,9 @@ def test_execute_release_dry_run_does_not_modify_repository(
     assert _git(repo, "status", "--porcelain") == ""
     assert _git(repo, "tag", "--list", "v1.6.0") == ""
     assert _git(remote, "rev-parse", "refs/heads/dev") == original_head
-    assert all(command[0] not in {"fetch", "ls-remote"} for command in git_commands)
+    assert all(
+        command[0] not in {"fetch", "ls-remote", "push"} for command in git_commands
+    )
 
 
 def test_execute_release_rejects_dirty_worktree(
@@ -442,11 +463,19 @@ def test_execute_release_rejects_existing_tag(
 def test_execute_release_rejects_remote_ahead(
     release_repo: tuple[Path, Path],
 ) -> None:
-    repo, _remote = release_repo
-    (repo / "uv.lock").write_text("ahead\n", encoding="utf-8")
-    _git(repo, "add", "uv.lock")
-    _git(repo, "commit", "-m", "ahead")
+    repo, remote = release_repo
+    other_clone = repo.parent / "other-clone"
+    _git(repo.parent, "clone", "-b", "dev", str(remote), str(other_clone))
+    _git(other_clone, "config", "user.name", "Test")
+    _git(other_clone, "config", "user.email", "test@example.com")
+    _git(other_clone, "config", "commit.gpgsign", "false")
+    (other_clone / "uv.lock").write_text("remote ahead\n", encoding="utf-8")
+    _git(other_clone, "add", "uv.lock")
+    _git(other_clone, "commit", "-m", "remote ahead")
+    _git(other_clone, "push", "origin", "dev")
+
     original_head = _git(repo, "rev-parse", "HEAD")
+    assert _git(remote, "rev-parse", "refs/heads/dev") != original_head
 
     with pytest.raises(ReleaseError, match="不一致"):
         execute_release("1.6.0", repo, remote="origin", today=_RELEASE_DATE)
