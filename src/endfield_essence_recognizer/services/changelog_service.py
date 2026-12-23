@@ -114,18 +114,23 @@ def get_changelog_path() -> Path:
 def load_changelog(path: Path | None = None) -> list[ChangelogEntry]:
     """读取并解析本地更新日志。
 
-    文件缺失或无法解码时返回空列表，避免更新日志读取失败影响启动。
+    文件缺失、无法读取或编码无效时记录日志并抛出异常，由接口层返回错误，
+    避免前端把读取失败误判为日志为空。
 
     Args:
         path: 可选的更新日志路径；不传时使用随安装目录分发的 CHANGELOG.md。
 
     Returns:
-        按文件顺序排列的更新日志条目；读取失败时为空列表。
+        按文件顺序排列的更新日志条目。
+
+    Raises:
+        OSError: 文件缺失或无法读取。
+        UnicodeError: 文件不是有效的 UTF-8。
     """
     changelog_path = path or get_changelog_path()
     try:
         markdown = changelog_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         logger.warning("读取更新日志失败: {}", exc)
-        return []
+        raise
     return parse_changelog(markdown)

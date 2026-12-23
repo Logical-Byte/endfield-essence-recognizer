@@ -74,3 +74,20 @@ def test_changelog_endpoint_returns_entries(client, monkeypatch):
             "sections": [{"title": "新增", "items": ["新功能"]}],
         }
     ]
+
+
+def test_changelog_endpoint_returns_500_when_file_unreadable(client, monkeypatch):
+    """更新日志读取失败时返回错误，不能伪装成空日志。"""
+
+    def fail_to_read():
+        raise OSError("CHANGELOG.md 无法读取")
+
+    monkeypatch.setattr(
+        "endfield_essence_recognizer.api.routes.system.load_changelog",
+        fail_to_read,
+    )
+
+    response = client.get("/api/changelog")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "读取更新日志失败"

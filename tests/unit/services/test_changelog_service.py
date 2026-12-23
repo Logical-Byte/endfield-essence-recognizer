@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from endfield_essence_recognizer.services.changelog_service import (
     get_changelog_path,
     load_changelog,
@@ -117,8 +119,17 @@ def test_parse_changelog_ignores_explanatory_h2_between_entries() -> None:
     assert entries[1].sections[0].items == ["更早的修复"]
 
 
-def test_load_changelog_returns_empty_list_when_file_missing(tmp_path: Path) -> None:
-    assert load_changelog(tmp_path / "missing.md") == []
+def test_load_changelog_raises_when_file_missing(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        load_changelog(tmp_path / "missing.md")
+
+
+def test_load_changelog_raises_on_invalid_utf8(tmp_path: Path) -> None:
+    changelog_path = tmp_path / "CHANGELOG.md"
+    changelog_path.write_bytes(b"\xff\xfe\xfd")
+
+    with pytest.raises(UnicodeError):
+        load_changelog(changelog_path)
 
 
 def test_load_changelog_reads_utf8(tmp_path: Path) -> None:

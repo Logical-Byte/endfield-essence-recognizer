@@ -2,7 +2,7 @@ import asyncio
 import os
 import platform
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from endfield_essence_recognizer.core.path import get_logs_dir
@@ -37,7 +37,11 @@ async def get_version() -> str | None:
 @router.get("/changelog", response_model=ChangelogResponse)
 async def get_changelog() -> ChangelogResponse:
     """返回随安装包分发的本地更新日志，不访问网络。"""
-    return ChangelogResponse(entries=load_changelog())
+    try:
+        entries = load_changelog()
+    except (OSError, UnicodeError) as exc:
+        raise HTTPException(status_code=500, detail="读取更新日志失败") from exc
+    return ChangelogResponse(entries=entries)
 
 
 @router.post("/exit")
