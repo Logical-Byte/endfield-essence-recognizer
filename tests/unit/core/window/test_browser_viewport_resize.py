@@ -120,6 +120,64 @@ def test_prepare_browser_viewport_timeout_raises(monkeypatch):
         browser.prepare_browser_viewport(window)
 
 
+def test_restore_to_normal_unminimizes_then_unmaximizes(monkeypatch):
+    state = {"minimized": True, "maximized": True}
+    show_calls: list[tuple[int, int]] = []
+
+    def show_window(hwnd: int, command: int) -> None:
+        show_calls.append((hwnd, command))
+        if state["minimized"]:
+            state["minimized"] = False
+        elif state["maximized"]:
+            state["maximized"] = False
+
+    monkeypatch.setattr(browser, "_is_minimized", lambda _hwnd: state["minimized"])
+    monkeypatch.setattr(browser, "_is_maximized", lambda _hwnd: state["maximized"])
+    monkeypatch.setattr(browser.win32gui, "ShowWindow", show_window)
+
+    assert browser._restore_to_normal(100) is True
+
+    assert show_calls == [(100, browser.win32con.SW_RESTORE)] * 2
+    assert state == {"minimized": False, "maximized": False}
+
+
+def test_restore_to_normal_unmaximizes_maximized_window(monkeypatch):
+    state = {"minimized": False, "maximized": True}
+    show_calls: list[tuple[int, int]] = []
+
+    def show_window(hwnd: int, command: int) -> None:
+        show_calls.append((hwnd, command))
+        state["maximized"] = False
+
+    monkeypatch.setattr(browser, "_is_minimized", lambda _hwnd: state["minimized"])
+    monkeypatch.setattr(browser, "_is_maximized", lambda _hwnd: state["maximized"])
+    monkeypatch.setattr(browser.win32gui, "ShowWindow", show_window)
+
+    assert browser._restore_to_normal(100) is True
+
+    assert show_calls == [(100, browser.win32con.SW_RESTORE)]
+    assert state == {"minimized": False, "maximized": False}
+
+
+def test_restore_to_normal_times_out_when_window_stays_minimized(monkeypatch):
+    ticks = iter([0.0, 1.0, 2.0])
+    show_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(browser, "_is_minimized", lambda _hwnd: True)
+    monkeypatch.setattr(browser, "_is_maximized", lambda _hwnd: False)
+    monkeypatch.setattr(
+        browser.win32gui,
+        "ShowWindow",
+        lambda hwnd, command: show_calls.append((hwnd, command)),
+    )
+    monkeypatch.setattr(browser.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(browser.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(UnsupportedResolutionError, match="恢复云·终末地浏览器窗口超时"):
+        browser._restore_to_normal(100)
+
+    assert show_calls == [(100, browser.win32con.SW_RESTORE)]
+
+
 def test_set_client_size_uses_measured_frame(monkeypatch):
     calls = []
     monkeypatch.setattr(

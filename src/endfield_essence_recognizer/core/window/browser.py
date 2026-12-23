@@ -54,10 +54,19 @@ def _restore_to_normal(hwnd: int) -> bool:
         return False
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     _wait_until(
-        lambda: not _is_minimized(hwnd) and not _is_maximized(hwnd),
+        lambda: not _is_minimized(hwnd),
         timeout=2.0,
         message="恢复云·终末地浏览器窗口超时。",
     )
+    if _is_maximized(hwnd):
+        # 最小化前处于最大化的窗口经一次 SW_RESTORE 仍会保持最大化，
+        # 需要再恢复一次才会回到普通窗口尺寸。
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        _wait_until(
+            lambda: not _is_maximized(hwnd),
+            timeout=2.0,
+            message="恢复云·终末地浏览器窗口超时。",
+        )
     return True
 
 
