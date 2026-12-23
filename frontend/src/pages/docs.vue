@@ -64,8 +64,7 @@
         ><span class="text-secondary">（是 Windows 管理员，不是终末地管理员）</span>运行本工具
       </li>
       <li>
-        请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong
-        >（云·终末地的画面由浏览器合成，不受显示器 HDR 影响）
+        使用 Windows 客户端时，请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong>
       </li>
       <li>请将终末地的界面语言更改为<strong class="text-primary">简体中文</strong></li>
       <li>
@@ -124,7 +123,8 @@
       </li>
       <li>不要打开浏览器侧边栏或开发者工具</li>
       <li>
-        工具按 Chromium 窗口标题包含「云·终末地」识别来源（官网标题会被排除）；其他标题含该字样的页面仍可能被误选，请关闭这类页面，或在开始任务前确保云游戏窗口在最上层
+        工具按 Chromium
+        窗口标题包含「云·终末地」识别来源（官网标题会被排除）；其他标题含该字样的页面仍可能被误选，请关闭这类页面，或在开始任务前确保云游戏窗口在最上层
       </li>
       <li>
         不要把本工具的界面和云游戏放在同一个浏览器窗口的不同标签页里；本工具默认使用独立窗口，保持云游戏标签页独立即可
@@ -242,7 +242,9 @@
 
     <h3>出现大面积识别错误</h3>
     <ul>
-      <li>请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong></li>
+      <li>
+        使用 Windows 客户端时，请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong>
+      </li>
       <li>请将终末地的界面语言更改为<strong class="text-primary">简体中文</strong></li>
       <li>请确保终末地的整个窗口都位于屏幕范围内且未被性能监控工具等任何其他内容遮挡</li>
       <li>
