@@ -29,6 +29,12 @@ describe('selectUpdateEntries', () => {
     expect(selected.map((item) => item.version)).toEqual(['1.6.0'])
   })
 
+  it('没有已读版本时只展示当前版本', () => {
+    const selected = selectUpdateEntries(entries, '1.6.0', '')
+
+    expect(selected.map((item) => item.version)).toEqual(['1.6.0'])
+  })
+
   it('比较版本号时忽略 v 前缀', () => {
     expect(selectUpdateEntries(entries, 'v1.6.0', 'v1.4.0')).toHaveLength(2)
     expect(normalizeVersion(' V1.2.3 ')).toBe('1.2.3')

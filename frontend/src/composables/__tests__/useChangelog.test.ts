@@ -62,13 +62,21 @@ describe('useChangelog', () => {
     })
   }
 
-  it('全新安装只记录当前版本，不弹出更新内容', async () => {
+  it('没有已读记录时只提示当前版本，关闭后记录已读版本', async () => {
     mockApi()
-    const { checkForChangelogUpdate, changelogDialogOpen } = useChangelog()
+    const {
+      checkForChangelogUpdate,
+      changelogDialogOpen,
+      changelogDialogEntries,
+      closeChangelogDialog,
+    } = useChangelog()
 
     await checkForChangelogUpdate()
 
-    expect(changelogDialogOpen.value).toBe(false)
+    expect(changelogDialogOpen.value).toBe(true)
+    expect(changelogDialogEntries.value.map((entry) => entry.version)).toEqual(['1.6.0'])
+
+    closeChangelogDialog()
     expect(storage.get('changelogLastSeenVersion')).toBe('"1.6.0"')
   })
 

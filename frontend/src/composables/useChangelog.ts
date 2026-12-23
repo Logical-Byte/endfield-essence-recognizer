@@ -63,11 +63,6 @@ async function checkForChangelogUpdate(): Promise<void> {
 
   const current = normalizeVersion(currentVersion)
   const lastSeen = normalizeVersion(safeLoadJson<string>(CHANGELOG_LAST_SEEN_STORAGE_KEY, ''))
-  if (!lastSeen) {
-    // 全新安装不展示历史更新内容，只记录当前版本作为基线。
-    safeSetJson(CHANGELOG_LAST_SEEN_STORAGE_KEY, current)
-    return
-  }
   if (lastSeen === current) return
 
   const entries = selectUpdateEntries(changelogEntries.value, current, lastSeen)

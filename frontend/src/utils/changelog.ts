@@ -22,7 +22,8 @@ export function normalizeVersion(version: string): string {
  * 从按版本倒序排列的更新日志中选出升级后需要提示的条目。
  *
  * 返回「上次看到的版本之后、当前版本之前（含当前版本）」的条目；
- * 首次安装、已是最新、降级或当前版本没有日志时都返回空数组。
+ * 没有已读版本或已读版本不在日志中时只返回当前版本条目；
+ * 已是最新、降级或当前版本没有日志时返回空数组。
  */
 export function selectUpdateEntries(
   entries: ChangelogEntry[],
@@ -35,6 +36,7 @@ export function selectUpdateEntries(
   if (currentIndex === -1) return []
   const currentEntry = entries[currentIndex]
   if (!currentEntry) return []
+  if (!lastSeen) return [currentEntry]
 
   const lastSeenIndex = entries.findIndex((entry) => entry.version === lastSeen)
   if (lastSeenIndex === -1) return [currentEntry]

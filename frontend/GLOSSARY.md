@@ -77,7 +77,7 @@
 | 导出宝藏基质 / 导入宝藏基质  | `MatrixExportDialog.vue` / `MatrixImportDialog.vue`       | 在“武器总览”和“宝藏基质配置”两处都能打开；操作对象是账号的宝藏基质数据，不是设置。                       |
 | 账号菜单                     | `frontend/src/components/ProfileSelector.vue`             | 顶栏右侧；切换账号、新建/重命名/删除账号、清空账号数据。                                                 |
 | 更新提示                     | `frontend/src/components/UpdateDialogs.vue`               | 顶栏更新按钮、文档页“检查更新”和启动后台检查共用。                                                       |
-| 更新日志                     | `frontend/src/components/ChangelogDialog.vue`             | 升级后首次启动弹出更新内容，文档页可查看历史日志；本地读取，不联网。                                     |
+| 更新日志                     | `frontend/src/components/ChangelogDialog.vue`             | 首次启动或升级后弹出更新内容，文档页可查看历史日志；本地读取，不联网。                                   |
 | “识别有误？试试这些解决方案” | `index.vue` 内弹窗                                        | 含“清空数据后全量重扫”“重置所有设置到默认值”“反馈给我们”三条路径。                                       |
 
 > 说明：`WeaponOverview.vue` 的折叠面板 `value` 是字符串 `"武器总览"`，而宝藏基质页的 `openedPanels` 代码按数字 `0/1/2` 记录（注释也写“武器总览（value=0）”），二者不一致，详见第 8 节。
