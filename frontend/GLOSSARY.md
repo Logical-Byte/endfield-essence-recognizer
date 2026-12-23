@@ -57,7 +57,7 @@
 | 基质规划      | `/matrix-planner`  | `matrix-planner`  | `frontend/src/pages/matrix-planner.vue`  | 根据需求与刷取地点计算“最优刷取方案”，右侧为“需求设定”。                                                         |
 | 文档          | `/docs`            | `docs`            | `frontend/src/pages/docs.vue`            | 使用说明、使用前准备、常见问题（FAQ）。**不是 API/开发文档**。                                                   |
 | 设置          | `/settings`        | `settings`        | `frontend/src/pages/settings.vue`        | 全局设置（六组折叠面板：武器基质预设、宝藏基质判定规则、扫描行为设置、基质操作规则、通用与更新设置、声音设置）。 |
-| 监控          | `/monitor`         | `monitor`         | `frontend/src/pages/monitor.vue`         | 按间隔截取终末地窗口画面来排查识别问题。**不会扫描或修改基质**。                                                 |
+| 监控          | `/monitor`         | `monitor`         | `frontend/src/pages/monitor.vue`         | 按间隔截取终末地窗口（含云·终末地浏览器视口）画面来排查识别问题。**不会扫描或修改基质**。                        |
 | 友情链接      | `/friend-links`    | `friend-links`    | `frontend/src/pages/friend-links.vue`    | 友情链接卡片；数据来自远端接口与本地 `friendLinks.json`。                                                        |
 | 终末地一图流  | `/yituliu`         | `yituliu`         | `frontend/src/pages/yituliu.vue`         | 用 iframe 嵌入 `https://ef.yituliu.cn/`。与更新设置里的“一图流 API”流程不是一回事。                              |
 

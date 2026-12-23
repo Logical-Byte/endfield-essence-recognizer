@@ -63,10 +63,14 @@
         请使用<strong class="text-primary">管理员权限</strong
         ><span class="text-secondary">（是 Windows 管理员，不是终末地管理员）</span>运行本工具
       </li>
-      <li>请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong></li>
+      <li>
+        请在 Windows 屏幕设置中<strong class="text-primary">关闭 HDR</strong
+        >（云·终末地的画面由浏览器合成，不受显示器 HDR 影响）
+      </li>
       <li>请将终末地的界面语言更改为<strong class="text-primary">简体中文</strong></li>
       <li>
-        请将终末地的分辨率更改为 <strong class="text-primary">1920×1080 窗口</strong>
+        使用 Windows 客户端时，请将终末地的分辨率更改为
+        <strong class="text-primary">1920×1080 窗口</strong>
         <ul>
           <li>
             若您的显示器分辨率为 1920×1080，请将终末地的分辨率更改为 1920×1080 全屏后按下
@@ -90,7 +94,33 @@
           >贵重品库</strong
         >并切换到<strong class="text-primary">武器基质</strong>页面
       </li>
-      <li>在运行过程中，请确保终末地窗口<strong class="text-primary">置于前台</strong></li>
+      <li>
+        在运行过程中，请确保终末地（Windows 客户端或云·终末地浏览器窗口）<strong
+          class="text-primary"
+          >置于前台</strong
+        >
+      </li>
+    </ul>
+
+    <h2>云·终末地（浏览器）</h2>
+    <ul>
+      <li>
+        在 Chromium 浏览器（Chrome /
+        Edge）中打开云·终末地并进入游戏，保持游戏标签页处于选中状态；建议单独使用一个浏览器窗口
+      </li>
+      <li>
+        将游戏网页区域（不含浏览器标签栏、地址栏和书签栏）调整为
+        <strong class="text-primary">16:9</strong>，例如 1280×720；不要打开浏览器侧边栏或开发者工具
+      </li>
+      <li>
+        同时打开 Windows 客户端和云·终末地时，工具会选择<strong class="text-primary"
+          >最近激活（显示在最上层）</strong
+        >的游戏窗口；开始任务前请把要使用的窗口置于前台。运行期间不要切换到另一个游戏窗口或浏览器标签页
+      </li>
+      <li>
+        不要把本工具的界面和云游戏放在同一个浏览器窗口的不同标签页里；本工具默认使用独立窗口，保持云游戏标签页独立即可
+      </li>
+      <li>云·终末地只需把浏览器窗口置于前台，无需关闭 Windows HDR</li>
     </ul>
 
     <h2>功能介绍</h2>

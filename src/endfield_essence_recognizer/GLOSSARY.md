@@ -382,7 +382,8 @@
 
 ### 6.1 物理坐标、逻辑坐标与 1080p 基准
 
-- **物理坐标**：游戏窗口**客户区**（不含标题栏/边框）的像素坐标。`WindowManager.get_client_size` 来自 Win32 `GetClientRect`；截图用 `win32ui` 对客户区做 BitBlt；点击/拖动由 `pyautogui` 以屏幕坐标执行，再通过客户区原点换算。`core/window/windows_utils.py` 负责这些。
+- **物理坐标**：游戏内容区的像素坐标。原生 Windows 客户端取整个**客户区**（不含标题栏/边框）；云·终末地取 Chromium 的 `Chrome_RenderWidgetHostHWND` 子窗口，即当前标签页的**网页视口**（不含标签栏、地址栏和书签栏）。`WindowManager.get_client_size` 在原生模式返回客户区尺寸、在云模式返回视口尺寸；原生截图用 `win32ui` 对客户区做 BitBlt，云模式用 `PrintWindow` 直接捕获视口子窗口；点击/拖动仍由 `pyautogui` 以屏幕坐标执行，先按窗口客户区原点、再按视口偏移换算。`core/window/windows_utils.py` 负责这些。
+- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
 - **逻辑坐标**：缩放适配后的坐标。`ScalingImageSource` 先截物理全帧，再缩放到逻辑尺寸；所有布局 ROI、网格点击坐标、拖拽/滚动条检测位置、`ResolutionProfile.RESOLUTION` 都在逻辑坐标中。`ScalingWindowActions` 把逻辑点击/拖动换回物理坐标；`progressive_drag` 的入参与返回值在逻辑像素，内部换算物理步长，再把实际距离换回逻辑。
 - **缩放公式**（`core/window/scaling.py::compute_logical_size`）：
   - 宽高比 ≥ 16:9（宽屏/标准）：按高度缩到 **1080**，逻辑宽 ≥ 1920；
@@ -396,7 +397,7 @@
   - 拖动起止点 Y 按逻辑高度比例缩放；滚动条检测点用右/下/上恒定边距，不按高度比例缩放（避免窄比例下误触卡片）。
 - **`Resolution1080p` 与 `DynamicResolutionProfile` 的当前差异**：`dynamic.py` 的 docstring 称“在 16:9（1920×1080）下所有坐标与 `Resolution1080p` 完全一致”，但按当前常量实际计算并非如此：`DynamicResolutionProfile(1920,1080)` 的网格首点约为 `(124, 202)`，而 `Resolution1080p` 为 `(128, 196)`，整列/整行坐标也有偏移；右侧面板与拖动等仍一致。生产使用动态 profile，因此运行时以动态计算为准。这是 docstring 与常量不同步，见第 9.2 节。
 - **DPI**：当前仓库没有 DPI 感知设置、DPI 查询或 DPI 换算；上述“物理”仅指 Win32/`pyautogui` 看到的像素。Windows 显示缩放是否会改变这些坐标、以及是否影响截图/点击，**代码没有建模，属于待确认的实机事项**。
-- **运行中缩放窗口**：`ScalingImageSource` 在创建时缓存物理尺寸/缩放因子，`ScalingWindowActions` 也用同一 scale；`ResolutionProfile` 同样按创建时窗口计算。`check_scene` 比较的是 `image_source.get_client_size()` 与 `profile.RESOLUTION`，前者返回缓存逻辑尺寸；因此如果 profile 与 source 在构造时就来自不同窗口尺寸，会警告“请避免在运行时调整窗口大小”并返回 `False`；但同一轮创建后再调整窗口，缓存不会自动更新，截图仍缩放到旧逻辑尺寸、点击仍按旧 scale 映射，`check_scene` 无法实时发现。请避免运行中调整窗口大小。`ScannerEngine` 启动时会 `restore/activate/show`，注意最大化的窗口会被还原。
+- **运行中缩放窗口**：`ScalingImageSource` 在创建时缓存物理尺寸/缩放因子，`ScalingWindowActions` 也用同一 scale；`ResolutionProfile` 同样按创建时窗口计算。`check_scene` 比较的是 `image_source.get_client_size()` 与 `profile.RESOLUTION`，前者返回缓存逻辑尺寸；因此如果 profile 与 source 在构造时就来自不同窗口尺寸，会警告“请避免在运行时调整窗口大小”并返回 `False`；但同一轮创建后再调整窗口，缓存不会自动更新，截图仍缩放到旧逻辑尺寸、点击仍按旧 scale 映射，`check_scene` 无法实时发现。请避免运行中调整窗口大小。`ScannerEngine` 启动时会 `restore/activate/show`；原生客户端最大化时会被还原，云浏览器窗口只恢复最小化、不会取消最大化（避免改变网页视口尺寸）。
 
 ### 6.2 自动翻页与扫描循环
 
