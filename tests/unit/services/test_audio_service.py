@@ -226,23 +226,26 @@ def test_audio_service_prunes_old_cache_and_tmp_files(profile, tmp_path):
 @patch(WINSOUND_PATH)
 def test_audio_service_preview_respects_switches(mock_winsound, profile, tmp_path):
     service, setting = make_service(profile, tmp_path, sound_volume=100)
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is True
     assert message == ""
+    assert duration_ms == 100
     assert Path(mock_winsound.PlaySound.call_args.args[0]) == tmp_path / "audio1.wav"
 
     mock_winsound.PlaySound.reset_mock()
     setting.sound_enabled = False
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is False
     assert "总开关" in message
+    assert duration_ms is None
     mock_winsound.PlaySound.assert_not_called()
 
     setting.sound_enabled = True
     setting.start_sound_enabled = False
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is False
     assert "开始提示音" in message
+    assert duration_ms is None
     mock_winsound.PlaySound.assert_not_called()
 
 
@@ -252,7 +255,7 @@ def test_audio_service_preview_rejects_missing_custom_file(
 ):
     service, _setting = make_service(profile, tmp_path)
     missing = tmp_path / "missing.wav"
-    played, message = service.preview(SoundEvent.START, str(missing))
+    played, message, _duration_ms = service.preview(SoundEvent.START, str(missing))
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
@@ -270,7 +273,7 @@ def test_audio_service_rejects_network_path_before_filesystem_access(
         "is_file",
         side_effect=AssertionError("UNC path must not touch the filesystem"),
     ):
-        played, message = service.preview(SoundEvent.START, unc_path)
+        played, message, _duration_ms = service.preview(SoundEvent.START, unc_path)
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
@@ -281,7 +284,7 @@ def test_audio_service_rejects_invalid_wav_content(mock_winsound, profile, tmp_p
     invalid = tmp_path / "invalid.wav"
     invalid.write_text("not a wav file", encoding="utf-8")
     service, _setting = make_service(profile, tmp_path)
-    played, message = service.preview(SoundEvent.START, str(invalid))
+    played, message, _duration_ms = service.preview(SoundEvent.START, str(invalid))
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()

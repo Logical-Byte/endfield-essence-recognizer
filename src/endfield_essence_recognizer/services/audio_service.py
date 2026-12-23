@@ -283,7 +283,9 @@ class AudioService:
         except Exception as e:
             logger.error("Failed to stop sound: {}", e)
 
-    def preview(self, event: SoundEvent, sound: str | None = None) -> tuple[bool, str]:
+    def preview(
+        self, event: SoundEvent, sound: str | None = None
+    ) -> tuple[bool, str, int | None]:
         """播放试音，遵循总开关、事件开关与当前音量。
 
         Args:
@@ -291,26 +293,39 @@ class AudioService:
             sound: 指定要试听的音频；为空时使用当前配置的音频。
 
         Returns:
-            (是否成功播放, 失败原因)。
+            (是否成功播放, 失败原因, 音频时长毫秒数)。时长无法读取时为 None，
+            前端可据此在试听自然结束后恢复按钮状态。
         """
         try:
             setting = self._get_setting()
             if not setting.sound_enabled:
-                return False, "提示音总开关已关闭"
+                return False, "提示音总开关已关闭", None
             if not self._event_enabled(setting, event):
-                return False, f"{_event_label(event)}已关闭"
+                return False, f"{_event_label(event)}已关闭", None
             if setting.sound_volume <= 0:
-                return False, "音量为 0"
+                return False, "音量为 0", None
             selected = sound or self._event_sound(setting, event)
             resource = self._resolve_resource(selected)
             if resource is None:
-                return False, "音频文件不存在或格式不受支持"
+                return False, "音频文件不存在或格式不受支持", None
             if not self._play_resource(resource, setting.sound_volume):
-                return False, "播放失败，请检查音频文件"
-            return True, ""
+                return False, "播放失败，请检查音频文件", None
+            return True, "", self._resource_duration_ms(resource)
         except Exception as e:
             logger.error("Failed to preview sound: {}", e)
-            return False, "试音失败"
+            return False, "试音失败", None
+
+    def _resource_duration_ms(self, resource: SoundResource) -> int | None:
+        """读取音源时长（毫秒），失败时返回 None。"""
+        try:
+            with importlib.resources.as_file(resource.path) as file_path:
+                with wave.open(str(file_path), "rb") as reader:
+                    frame_rate = reader.getframerate()
+                    if frame_rate <= 0:
+                        return None
+                    return max(1, round(reader.getnframes() * 1000 / frame_rate))
+        except Exception:
+            return None
 
     def _play_event(self, event: SoundEvent) -> None:
         try:

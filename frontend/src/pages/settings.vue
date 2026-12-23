@@ -1201,11 +1201,13 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'start' ? 'error' : undefined"
+                :loading="previewPendingEvent === 'start'"
+                :prepend-icon="previewingEvent === 'start' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('start', startSound)"
+                @click="togglePreview('start', startSound)"
               >
-                试音
+                {{ previewingEvent === 'start' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1243,11 +1245,13 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'stop' ? 'error' : undefined"
+                :loading="previewPendingEvent === 'stop'"
+                :prepend-icon="previewingEvent === 'stop' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('stop', stopSound)"
+                @click="togglePreview('stop', stopSound)"
               >
-                试音
+                {{ previewingEvent === 'stop' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1285,11 +1289,13 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'complete' ? 'error' : undefined"
+                :loading="previewPendingEvent === 'complete'"
+                :prepend-icon="previewingEvent === 'complete' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('complete', completeSound)"
+                @click="togglePreview('complete', completeSound)"
               >
-                试音
+                {{ previewingEvent === 'complete' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1358,7 +1364,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
@@ -1758,7 +1764,57 @@ function onSoundEnabledChange(value: boolean | null) {
   void updateSoundEnabled(value)
 }
 
-async function previewSound(event: SoundEvent, sound: string) {
+/** 当前正在试听的事件；null 表示没有试听在进行。 */
+const previewingEvent = ref<SoundEvent | null>(null)
+/** 正在等待试音接口返回的事件，用于按钮加载态并避免重复点击。 */
+const previewPendingEvent = ref<SoundEvent | null>(null)
+let previewResetTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearPreviewResetTimer() {
+  if (previewResetTimer !== null) {
+    clearTimeout(previewResetTimer)
+    previewResetTimer = null
+  }
+}
+
+function schedulePreviewReset(event: SoundEvent, durationMs: unknown) {
+  clearPreviewResetTimer()
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return
+  }
+  // 略微延后复位，避免声音实际结束前按钮就变回「试音」。
+  previewResetTimer = setTimeout(() => {
+    if (previewingEvent.value === event) {
+      previewingEvent.value = null
+    }
+    previewResetTimer = null
+  }, durationMs + 250)
+}
+
+async function stopPreview() {
+  try {
+    const response = await fetch('/api/audio/stop', { method: 'POST' })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    clearPreviewResetTimer()
+    previewingEvent.value = null
+  } catch (error: unknown) {
+    useToast().reportError('停止试音', error)
+  }
+}
+
+async function togglePreview(event: SoundEvent, sound: string) {
+  if (previewPendingEvent.value !== null) return
+  if (previewingEvent.value === event) {
+    await stopPreview()
+    return
+  }
+  // 同一时间只保留一个试听状态，切换事件时先停掉上一个。
+  if (previewingEvent.value !== null) {
+    await stopPreview()
+  }
+  previewPendingEvent.value = event
   try {
     const response = await fetch('/api/audio/preview', {
       method: 'POST',
@@ -1780,11 +1836,25 @@ async function previewSound(event: SoundEvent, sound: string) {
     const result = await response.json()
     if (!result.played) {
       useToast().info(result.message || '无法试音')
+      return
     }
+    previewingEvent.value = event
+    schedulePreviewReset(event, result.duration_ms)
   } catch (error: unknown) {
     useToast().reportError('试音失败', error)
+  } finally {
+    previewPendingEvent.value = null
   }
 }
+
+onUnmounted(() => {
+  clearPreviewResetTimer()
+  if (previewingEvent.value !== null) {
+    previewingEvent.value = null
+    // 离开设置页时停止仍在播放的试音，避免声音留在后台且无法中断。
+    void fetch('/api/audio/stop', { method: 'POST' }).catch(() => {})
+  }
+})
 
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''
