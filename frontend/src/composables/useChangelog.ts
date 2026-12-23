@@ -17,6 +17,7 @@ const changelogDialogMode = ref<ChangelogDialogMode>('history')
 const changelogDialogEntries = ref<ChangelogEntry[]>([])
 let fetchPromise: Promise<boolean> | null = null
 let pendingSeenVersion: string | null = null
+let dialogRequestToken = 0
 
 async function fetchChangelog(): Promise<boolean> {
   if (changelogLoaded.value) return true
@@ -60,10 +61,12 @@ async function fetchCurrentVersion(): Promise<string | null> {
  * 有对应版本条目时弹出一次更新内容。
  */
 async function checkForChangelogUpdate(): Promise<void> {
-  await fetchChangelog()
-  if (!changelogLoaded.value) return
+  const requestToken = ++dialogRequestToken
+  const loaded = await fetchChangelog()
+  if (!loaded) return
 
   const currentVersion = await fetchCurrentVersion()
+  if (requestToken !== dialogRequestToken) return
   if (!currentVersion) return
 
   const current = normalizeVersion(currentVersion)
@@ -80,6 +83,7 @@ async function checkForChangelogUpdate(): Promise<void> {
 }
 
 async function openChangelogHistory(): Promise<void> {
+  dialogRequestToken += 1
   const loaded = await fetchChangelog()
   changelogDialogEntries.value = loaded
     ? changelogEntries.value.filter((entry) => entry.version !== null)
@@ -107,6 +111,7 @@ export function __resetChangelogForTests(): void {
   changelogDialogEntries.value = []
   fetchPromise = null
   pendingSeenVersion = null
+  dialogRequestToken = 0
 }
 
 export function useChangelog() {

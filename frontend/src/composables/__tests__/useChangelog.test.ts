@@ -110,6 +110,23 @@ describe('useChangelog', () => {
     expect(changelogDialogOpen.value).toBe(false)
   })
 
+  it('手动打开历史后启动检查不再覆盖弹窗', async () => {
+    mockApi()
+    const {
+      checkForChangelogUpdate,
+      openChangelogHistory,
+      changelogDialogMode,
+      changelogDialogEntries,
+    } = useChangelog()
+
+    const startup = checkForChangelogUpdate()
+    await openChangelogHistory()
+    await startup
+
+    expect(changelogDialogMode.value).toBe('history')
+    expect(changelogDialogEntries.value.map((entry) => entry.version)).toEqual(['1.6.0', '1.5.0'])
+  })
+
   it('日志接口失败时不弹窗也不记录版本', async () => {
     storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
     fetchMock.mockRejectedValueOnce(new Error('backend unavailable'))
