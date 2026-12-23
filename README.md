@@ -46,7 +46,7 @@
 - 更新包基于 `_internal/manifest.json` 执行文件级更新，并支持从旧版本到新版本的文件级增量包，默认保留 `config.json`、`profiles.json`、`logs/`、`screenshots/` 和 `.env`。
 - 更新由独立 Rust 更新器 `_internal/eer_updater.exe` 执行，支持更新器自更新，并在复制失败时尽量回滚旧文件。
 - 如更新失败，请提供 `logs/` 目录，其中包含 `updater.log` 和版本号命名的更新状态文件。
-- 开发和发布细节见 [HOT_UPDATE_GUIDE.md](HOT_UPDATE_GUIDE.md)。
+- 开发和发布细节见 [HOT_UPDATE_GUIDE.md](updater/HOT_UPDATE_GUIDE.md)。
 
 ## 常见问题
 
