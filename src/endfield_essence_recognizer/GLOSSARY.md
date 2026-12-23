@@ -88,7 +88,7 @@
 | 锁定状态 | `TemplateRecognizer`（`已锁定.png` / `未锁定.png`） | 高阈值 0.75、低阈值 0.50，和属性类似 | `LockStatusLabel.MAYBE_LOCKED` |
 | 弃用状态 | `TemplateRecognizer`（`已弃用.png` / `未弃用.png`） | 同上 | `AbandonStatusLabel.MAYBE_ABANDONED` |
 | 界面场景 | `TemplateRecognizer`（`武器基质.png`） | 高/低阈值均为 0.80 | `UISceneLabel.UNKNOWN` |
-| 卡片“已操作标记” | `SkipMarkerDetector`，专用角标模板 | 两个模板取最高分，≥ 0.45 即命中；搜索窗越界返回 -1.0 | 不跳过（按未标记处理） |
+| 卡片“已操作标记” | `SkipMarkerDetector`，专用角标模板 | 两个模板取最高分，常规灰度匹配 ≥ 0.45 即命中；普通匹配不足时用高通滤波后的颜色/灰度通道回退（≥ 0.50）；搜索窗越界返回 -1.0 | 不跳过（按未标记处理） |
 
 ### 3.2 稀有度：`RarityLabel` 与中文名称
 
@@ -357,6 +357,7 @@
 - 两个开关**默认都 `False`**；只有对应开关开启的标记类型才会被用于跳过。两类都不开时，`detect_skipped_cells` 直接返回 `{}`，不会截图/检测。
 - 每页开始扫描前检测；自动翻页引擎在翻页完成后检测，过冲校正后因内容位置变化会**重新检测**；基础 `ScannerEngine` 在扫描循环前检测一次。单次识别不走该检测。
 - 检测依赖角标模板是否加载成功：某个模板缺失只会跳过对应类型，并告警；全部不可用时不做任何跳过。检测不确定/越界一律按未标记处理，回退到点击后识别（fail-open）。
+- 末页触底时最后一行常落在底部渐变里：角标下半部被暗色遮住，普通灰度匹配会从 0.9 左右降到 0.33~0.42。此时若只按主阈值 0.45 判定，会把“已弃用/已锁定”的末行卡片误当未处理。`SkipMarkerDetector` 在普通匹配低于 0.45 时启用高通回退：弃用角标取灰度、红通道与饱和度三种高通结果的最高分，锁定角标取灰度与红通道的最高分，回退阈值 `_LOW_CONTRAST_THRESHOLD = 0.50`。真实帧中回退后弃用角标约 0.7~0.9、锁定角标约 0.7~0.9，无角标格最高约 0.39；正常亮行的分数与路径不变。`163448` 第 2 页末行 7 个已弃用角标由此恢复为命中（标记格 12 → 19）。该回退的前提是末行已滚到真正触底位置；若滚动条提前触发、末行仍被底部操作栏盖住（如 `171357` 的 y≈930），角标完全不可见，只能靠触底额外拖两行解决。
 - 被跳过的格子：不点击、不识别、不进入分类、不占数量上限、不参与冗余清理、不执行解锁/取消弃用；只在 `_skipped_marker_counts` 中计数，并在收尾汇总中显示。前端提示“被跳过的基质不会被重新识别和判定”与此一致。
 - 因此，开启这两个开关后，用户此前手动锁上/弃用的卡片**不会被宝藏、养成材料或冗余清理规则改动**；需要完整重扫/自动纠正时，应按前端提示先关闭这两个开关跑一轮。这是设计语义，不是 bug。
 
@@ -400,39 +401,47 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 按当前 profile 的 `essence_icon_x_list × essence_icon_y_list` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
-- 自动翻页引擎的每页处理：
+- **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
+- 自动翻页引擎的每页处理（每页开始前先校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
   - **第 1 页**：`_scan_current_page(start_row_index=0)`；
   - **非首页、非末页**：先 `_scan_single_row(0)`（同时用于过冲检测），再扫描第 2 行起（索引 1）；
-  - **最后一页**（`is_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
+  - **滚动判定到的最后一页**（`scroll_last_page` 且 `page_count>1`）：算出 `skip_rows`，从 `start_row` 开始扫描，跳过前面已经看过的行；不再做首行过冲检测。
+  - **占用检测到的末尾空位**：即使滚动条尚未判到底，本页也按列表末尾结束（首页同样适用）；只扫描占用前缀。
   - 若 `stop_event` 在扫描中被置位（用户停止或 `STOP` 设置），循环中断；`max_pages` 到顶也会停止。
 - 基础循环的收尾汇总与自动循环类似：总数、无瑕/高纯数量、宝藏/养成材料按无瑕/高纯的分布、角标跳过数；自动循环还包含翻页/清理日志。
 
 ### 6.3 翻页拖动、滚动条与“最后一页”
 
 - **拖动**：`DRAG_START_POS` → `DRAG_END_POS`（1080p 基准为 `(750, 870)` → `(750, 50)`），从下往上拖；`_progressive_drag` 以 `step=50`（逻辑像素）分步移动，`max_drag` 为起止点欧氏距离。
-- **渐进拖动**（`WindowActions.progressive_drag`）：按住鼠标逐步移动，每步调用 `on_step`；回调返回 `True` 则提前停止。注意引擎在“检测滚动条”之后才累加这一步距离，所以触发停止的那一步不计入 `actual_distance`。拖拽结束后实际距离换算回逻辑像素。
+- **渐进拖动**（`WindowActions.progressive_drag`）：按住鼠标逐步移动，每步先累加指针移动距离，再调用 `on_step`；回调返回 `True` 则提前停止。**触发停止的那一步也计入 `actual_distance`**。这个距离是指针移动指令，不等于画面实际位移；实际位移由翻页前后稳定帧配准测量。
 - **滚动条到底检测**（`_check_scrollbar_at_bottom`）：在 `SCROLLBAR_CHECK_POS` 周围取一个很小的 ROI（逻辑半宽 4、半高 2，由 `_scrollbar_check_roi` 构造），只要其中存在 BGR 三通道都 >100 的亮点，就认为“滚动条到底”。它不是解析滚动条滑块几何位置，而是亮点检测；`SCROLLBAR_CHECK_POS` 本身由 `DynamicResolutionProfile` 右下锚定（1080p 为 `(1453, 950)`）。
 - `_progressive_drag` 在两种时机判定到底：`on_step` 每步检测到亮点 → 提前停止；或拖动结束后再检测一次。任一种成立都令 `is_last_page=True`。
-- **触底额外滚动一整行**：检测到底后会额外执行 `row_height`（相邻行中心距）的向上拖动，等 0.5s，并把这段距离计入 `actual_distance`，以确保最后一行完全滚出。`_calculate_skip_rows` 会用 `ceil(actual_drag / row_height) - 1` 扣掉这多加的一行。
+- **触底额外滚动两行**：检测到底后会额外执行 `row_height × 2`（`_LAST_PAGE_EXTRA_ROWS = 2`，相邻行中心距）的向上拖动，等 0.5s，并把这段距离计入 `actual_distance`。滚动条亮点检测框会在滑块真正到达轨道底端前几像素就触发；只补一行时实测净位移可能仍差约 1/3 行（1920×1080 的 `171357` 实测 410px、真正触底约 447px），末行卡片下半部与状态角标会被底部操作栏遮住。额外两行越过这段余量，多拖部分由游戏 clamp/回弹吸收；额外滚动是触底兜底，其被游戏实际吸收的部分会计入额外段实测，作为末页总位移的一部分（见 6.6）。
+- **末页净位移测量**：`is_last_page=True` 时，在翻页前抓一张稳定帧，在拖动/额外滚动结束且回弹稳定后再抓一张（`_capture_settled_scroll_frame`，连续两帧抽样平均差 ≤1.5 才认为稳定，最多等 5×0.2s），用 `scroll_measurement.measure_scroll_displacement` 在卡片区域做纵向条带模板匹配，测内容上移的净像素数。末页还会在额外滚动前另抓一张帧，无论整帧测量是否有效都再测额外滚动段；整帧有效但滚动行数与补测不一致时，也可能是行周期伪位移（如 `182315` 整帧 276px、真值 742px），跳行前以补测为准。`scroll_after` 记录 `measured_displacement`、`measurement` 与 `tail_measurement`，`last_page_skip_rows` 记录采用口径、`measurement_conflict` 与回退原因。
+- **额外段补测与行数校验**：整页翻出时前后两页几乎没有共同行，`before → after` 整帧配准可能失败（如 `180029`），也可能在重复的卡片行上匹配到差整行的伪位移（如 `182315` 整帧 276px，与真值 742px 差 3 行）。`_progressive_drag` 无论是否开启调试都会在额外滚动开始前抓一张帧（`scroll_extra_row` 的帧），稳定后再用这张帧与 `after` 帧单独测量额外滚动段位移；末页跳行前再用两页有效偏移与原始拖动距离按同余关系确定原始段位移并拼出总位移（`_estimate_displacement_from_tail`，见 6.6）。整帧无效，或整帧有效但与补测给出的滚动行数冲突（且差值超过聚类容差）时采用补测，`calculation=measured_tail`；两者一致时保留整帧实测 `calculation=measured`。结果写入 `scroll_after.tail_measurement` 与 `last_page_skip_rows.tail_measurement`，采用补测时写 `tail_estimate`；整帧有效但被补测取代时 `measurement_conflict=true`。
 - **翻页后**：若 `is_last_page=False` 且 `fix_grid_row_offset_after_page_flip=True`，执行行对齐；对齐后再次检测滚动条，如到底则把 `is_last_page` 设为真。若 `is_last_page=True`，不执行行对齐（直接按末页处理）。
 - `is_last_page` 的语义是“**翻页后/拖动后已到列表底部，接下来这页是最后一页**”，不是“当前页已经扫完”。循环会在下一轮按末页跳过行数扫描，然后结束。
 - **滚动条顶部检测**（`_check_scrollbar_at_top`）：冗余清理回页首时使用 `SCROLLBAR_TOP_CHECK_POS`（1080p 为 `(1453, 130)`，右/上边距恒定）做同样的亮点检测。本轮从未翻页时直接按第一页处理；翻过页则最多 3 次上拖 16 逻辑像素（模块常量 `_SCROLL_TOP_DRAG_PX`，不随分辨率缩放）尝试确认回到顶部；失败则放弃清理，不能按假定页码继续（指纹无法区分相同内容）。
 
-### 6.4 行对齐：暗带间隙、期望间隙与微调
+### 6.4 网格 Y 校准与翻页后行对齐：暗带间隙、期望间隙与微调
 
-`fix_grid_row_offset_after_page_flip` 默认 `True`。`_align_grid_rows_after_drag` 在翻页拖动后、非末页时调用；`_detect_grid_row_offset` 通过卡片行之间的暗带估算当前网格偏移。
+`fix_grid_row_offset_after_page_flip` 默认 `True`，同时控制**每页有效网格 Y 校准**与**翻页后行对齐**。`_detect_grid_row_offset` 通过卡片行之间的暗带估算当前网格偏移。
+
+- **每页校准（`_calibrate_page_grid`）**：每页开始扫描前（含首屏与单页模式）、过冲 3/4 行校正后调用。原始偏移经暗带检测得到；无实测锚点时，|偏移| 超过 `round(row_height × 0.5)` 或检测失败时回退配置网格（offset=0）。末页有有效实测净位移时，先由上一页有效偏移与实测位移推导期望锚点（见 6.6），暗带结果只在同相位对齐后确认/微调，锚点可超过半行高。保留 `raw_offset`、`expected_offset`、`raw_aligned_offset` 与原因供调试。有效网格 = 配置网格 + `offset`（仅 Y；X 列坐标不变）。
+- **应用范围**：点击 Y 坐标、`detect_skipped_cells` 搜索窗、`_collect_actual_marker_debug` 的实测角标映射都使用有效网格；`_page_grid_offsets` 记录每页偏移，冗余清理回访按记录页复用同一偏移。翻页后的 `_align_grid_rows_after_drag` 仍保留为物理纠偏与兜底，下一轮页首会再次校准。
+- **调试**：每次校准发出 `grid_calibration` 事件（`trigger`、`offset`、`raw_offset`、`expected_offset`、`raw_aligned_offset`、`source`、`reason`、`max_offset`）；`source` 为 `dark_bands` / `measured_shift` / `config_fallback` / `config`。`page_start` / `skip_marker_scan` 带 `grid_row_offset`，实测角标偏移相对有效网格计算。
 
 - **暗带间隙**：相邻卡片行之间的纯黑暗带（注释实测约 9px 厚）；`_detect_grid_row_offset` 对网格区域逐行求平均亮度，低于 `_GAP_BRIGHTNESS_THRESHOLD = 40.0` 的连续暗行归为一条暗带；相邻暗行间隔超过 `_GAP_BAND_GROUP_DISTANCE = 5` 就另起一条暗带。它用相对间距过滤噪声：一条暗带只有与前后某条暗带的中心距在 `row_height ± _GAP_SPACING_TOLERANCE (25)` 内才有效。
 - **期望间隙**：由 `essence_icon_y_list` 相邻两行中心的中点构成（实际公式中 `card_half` 相互抵消，结果就是相邻行按钮点击 Y 的中点）。对每条有效暗带，取最近的期望间隙，计算 `actual_center − expected_center`；最后取中位数并四舍五入作为偏移。
-- **偏移方向与修正**：`offset > 0` 表示暗带实际位置比期望低（内容偏下），需要向上拖动修正；`adjust = clamp(offset, ±round(row_height × 0.45))`。小于 `max(10, round(row_height × 0.08))` 的偏移忽略，避免视觉抖动。修正使用小步长 `max(3, abs(adjust)//5)` 的 `progressive_drag`，从 `drag_start` 拖到 `drag_start.y - adjust`（`adjust > 0` 向上，`adjust < 0` 向下）后等待 0.25s。
-- **微调**一词在代码里至少指三件事：行对齐修正、过冲 3/4 行修正、触底额外滚一行。它们触发条件、参数和目的不同，不要混为一谈。
+- **偏移方向与修正（翻页后行对齐）**：`offset > 0` 表示暗带实际位置比期望低（内容偏下），需要向上拖动修正；行对齐的修正量仍限制在 `adjust = clamp(offset, ±round(row_height × 0.45))`。小于 `max(10, round(row_height × 0.08))` 的偏移忽略，避免视觉抖动。修正使用小步长 `max(3, abs(adjust)//5)` 的 `progressive_drag`，从 `drag_start` 拖到 `drag_start.y - adjust`（`adjust > 0` 向上，`adjust < 0` 向下）后等待 0.25s。
+- **微调**一词在代码里至少指三件事：行对齐修正、过冲 3/4 行修正、触底额外滚两行。它们触发条件、参数和目的不同，不要混为一谈。
 - 清理回访页时，`_advance_to_page` 会复用同一套翻页/行对齐机件，保证回访页的网格行偏移与扫描时一致；如目标页在扫描期做过过冲校正，会在到达后重放同参数的 3/4 行校正。
 
 ### 6.5 过冲与“首行重复”
 
-`fix_page_flip_overscroll` 默认 `False`（实验性）。处理对象是**非首页、非末页**翻页后的第一行：
+`fix_page_flip_overscroll` 默认 `False`（实验性；前端开关已移除，迁移到 v12 时强制关闭，仅保留字段供旧配置解析与调试脚本显式开启）。处理对象是**非首页、非末页**翻页后的第一行：
 
 1. 在常规扫描前先调用 `_scan_single_row(0)`，它除了识别/分类/动作，还返回该行是否“全部是已扫描过的重复基质”。
 2. **首行重复**的判定：逐个非角标跳过的格子识别，跳过 `MAYBE_*`；把 `_get_essence_hash` 得到的指纹与本次扫描已见指纹集合 `_scanned_essence_hashes` 比较。指纹 = 稀有度 + 三个 stat + 三个等级。只有在本行**至少识别到一个**基质且全部指纹都已在集合中时，`all_dup=True`；被角标跳过的格子不计入，`MAYBE` 也不计入。
@@ -446,11 +455,25 @@
 
 ### 6.6 末页跳过行数
 
-`_calculate_skip_rows(actual_drag, row_height, total_rows)` 用于**已到最后一页**的情况：
+`_calculate_skip_rows(actual_drag, row_height, total_rows, *, measured_displacement=None, extra_drag=None)` 用于**已到最后一页**的情况：
 
-- `scrolled_rows = max(0, ceil(actual_drag / row_height) - 1)`（减 1 抵消触底额外滚的那一整行）；
+- **优先实测净位移**：`scrolled_rows = ceil(measured_displacement / row_height)`；**不再减 1**，因为额外滚动/触底回弹后的净效果已经体现在实测位移里。`skip_rows = total_rows - scrolled_rows`，并把 `scrolled_rows` 夹到 `[0, total_rows]`。
+- **整帧实测失败或与额外段冲突时用额外段补测**：若 `before → after` 整帧测量无效，或整帧有效但与额外段补测给出的滚动行数冲突（差值超过聚类容差），且额外滚动段实测有效、上一页与当前页的有效偏移都来自可靠观测（`dark_bands` / `measured_shift`），用 `_estimate_displacement_from_tail(previous_offset, current_offset, raw_drag, tail_displacement, row_height)` 补出总位移：
+  - 原始段结束时的画面位移记为 `pre_extra`。页偏移满足 `current_offset ≡ previous_offset − (pre_extra + tail_displacement) (mod row_height)`；原始段位移与 `raw_drag` 的差（拖动死区/惯性滞后）不足一行，因此取 `(raw_drag − row_height, raw_drag]` 内唯一同余解。
+  - 总位移 `= pre_extra + tail_displacement`，仍按 `ceil(total / row_height)` 计算滚动行数。`calculation` 记为 `measured_tail`，`fallback=false`；`tail_estimate` 记录两页偏移、原始段、额外段与合计位移。整帧无效时 `fallback_reason` 保留整帧实测失败原因；整帧有效但行数冲突时 `measurement_conflict=true`、`fallback_reason=null`，`measurement` 仍保留整帧实测结果供排查。只有 1~2px 的取整误差（≤ 聚类容差）不视为冲突，仍按整帧实测。
+  - 例：`180029` 原始拖动 614、额外段实测 191、偏移 +16 → +38 ⇒ `pre_extra=562`、总位移 753 ⇒ `ceil(753/155)=5` ⇒ 跳过 0 行，末页 5 行全部扫描。旧回退按原始 614 得 `ceil(614/155)=4` ⇒ 跳过 1 行，漏掉末页第一行 9 张。`175953` 原始 665、额外段 176、偏移 +52 → +37 ⇒ 总位移 790（6 行）⇒ 跳过 0 行（旧回退按 665 也恰好得 0 行）。
+  - 回退失败时（额外段也测不到，或页偏移来自 `config_fallback`/`config`）：若调用方提供了本次额外滚动距离 `extra_drag`（新代码会从 `_last_scroll_extra_drag` 传入），先用 `raw_drag = actual_drag - extra_drag` 还原额外滚动前的原始拖动距离，再 `scrolled_rows = ceil(raw_drag / row_height)`；未知 `extra_drag`（旧调用/旧 trace）才沿用 `ceil(actual_drag / row_height) - 1`。两种情况都夹到 `[0, total_rows]`。`actual_drag` 是含触发停止步与额外滚动的总指令距离；用原始距离估算可避免额外多拖的行数把滚动行数抬高、漏掉末页新行。此时 `calculation=command_fallback`、`fallback=true`。
 - `skip_rows = total_rows - scrolled_rows`，即滚动后前面仍有 `skip_rows` 行是上一页已看过的旧行；`start_row = min(skip_rows, total_rows - 1)`，因此至少会扫最后一行；
-- 从 `start_row` 开始扫描，之前的行不点击、不识别、不计总数、不进角标跳过统计。最后一页不做首行过冲检测，完全依赖滚动距离估算跳过行数。
+- 从 `start_row` 开始扫描，之前的行不点击、不识别、不计总数、不进角标跳过统计。最后一页不做首行过冲检测，依赖整帧实测/额外段补测（都失败时回退滚动距离估算）跳过行数。
+- **末页网格行对齐**：`_expected_grid_offset_for_page` 用上一页有效偏移与实测净位移推导 `expected_offset = previous_offset - displacement + ceil(displacement / row_height) × row_height`；它落在 `[previous_offset, previous_offset + row_height)`，保证 `start_row` 对应的正是滚动后新露出的内容行。该锚点可以超过半行高（例如上一页 +18、实测 200 → 期望 +128）；暗带结果先对齐到同一相位（`raw_aligned_offset`）再确认/微调。若把相位绕回 -27，会错一行、漏掉底部新行。
+- 末页滚动量可以是非整数行，例如 `161221` 实测净位移 256px，而滚动两行是 310px：列表末尾按内容底端对齐，最后一行停在内容底部，不一定正好落在行边界。这是正常的终态，不能按“偏移必须 < 半行高”或“指令距离 = 实际位移”推断网格。
+- 但“滚动条到底”检测会在真正触底前几像素触发，**只补一行时末页可能真的少滚一段**：`171357`（1920×1080）第 2 页有效偏移 +108、末行 y≈930，末行下半部被底部操作栏（约 y≥975）遮住；按 8 行内容与 2560 基准的触底偏移 +72 推算，真正触底应约 447px，实测只有 410px（少 37px）。额外拖两行应越过余量、末行回到 y≈894，角标可被低对比度回退识别（待重扫验证）；`last_page_skip_rows` 记录 `actual_drag` / `extra_drag` / `raw_drag` 供核对。
+- 实测跳行公式在旧有两条 trace 上：`125201` 实测约 256px → `ceil(256/155)=2` → 跳过 3 行（旧公式算成 4）；`135058` 实测约 308px → 跳过 3 行。
+- `161221` 末页：上一页偏移 +18、实测 256px → 期望 +72，暗带原始 +73。修复前 +73 被旧 45% 上限（70px）拒绝并回退 0，导致 row3/row4 点击落在 y=667/822 的暗带、占用误判 65 格全满、末行 7 张空位漏检；修复后有效行 275/430/585/740/895，占用 59 格、`first_empty=(4,7)`、`end_of_list=True`。末行位于底部渐变中，普通灰度角标匹配只有 0.33~0.42；加入低对比度回退后，角标命中 19 格（row0 cols0–10、row3 col12、row4 cols0–6），row4 的 7 张已弃用卡不再被点击。
+- `163448` 第 2 页同样验证：有效网格 +71（期望 +70），占用 59 格、`first_empty=(4,7)`、`end_of_list=True`；末行 y=893 的 7 个已弃用角标普通匹配约 0.33~0.42、高通回退约 0.7~0.9，命中后 `skip_marker_scan` 从 12 格恢复为 19 格。
+- `171357`（1920×1080）是“只补一行不够”的反例：第 2 页实测 410px、偏移 +108、末行 y≈930；角标完全落在底部操作栏下面（搜索窗 y=966~1007），普通匹配与高通回退都只有 0.2~0.47，4 个真实标记（row4 的已锁定/已弃用）全部漏检，末行卡片被点击后靠面板才认出状态。该 trace 的 `scroll_after` 显示额外拖动只把滑块从约 949 推到 952（真正轨道底端约 953），少 1px 滑块就对应约 36px 内容；额外拖两行预期可达 +72 / y≈894。用 2560 的 `170417` 第 2 页（偏移 +72、末行 y≈894）复跑当前检测器，row4 的 7 个已弃用角标高通回退分数为 0.80~0.88，全部命中。
+- `180029`（1920×1080）是“整页翻出、两页无重叠”的反例：第 1 页 +16、末页 +38，末页 5 行 42 格、`end_of_list=True`；原始拖动 614 + 额外 310（总指令 924），整帧实测 `low_confidence`（两页无重叠）。旧回退按 `ceil(614/155)=4` 算滚动 4 行 ⇒ 跳过 1 行，漏掉末页 row0 的 9 张（全局第 6 行）后直接结束。`000008_scroll_extra_row_p1.png` 与 `000010_scroll_after_p2.png` 实测额外段 191px，按偏移 +16 → +38 得 `pre_extra=562`、总位移 753 ⇒ `ceil(753/155)=5` ⇒ 跳过 0 行；末页从 row0 开始扫，`last_page_skip_rows` 应显示 `calculation=measured_tail`、`tail_estimate.pre_extra_displacement=562`、`total_displacement=753`、`skip_rows=0`。`175953` 同类（原始 665、额外段 176、偏移 +52 → +37）得总位移 790。
+- `182315`（1920×1080）是“整帧实测有效但为行周期伪位移”的反例：第 1 页 +4、末页 +37，末页 5 行 42 格、`end_of_list=True`；原始拖动 614 + 额外 310（总指令 924）。整帧实测 276px（3 条带支持；候选 121/276/431/586 彼此相差整行），按 `ceil(276/155)=2` 会跳过 3 行；实际两页无重叠，顶部残留上一页 row4 的 9 个角标（y≈84，网格外），row0 的 9 张才是新行。额外段实测 178px，按偏移 +4 → +37 得 `pre_extra=564`、总位移 742 ⇒ `ceil(742/155)=5` ⇒ 跳过 0 行。旧逻辑只按整帧 276 从 row3 开始，row0 的 9 张未标记卡被漏掉，整个 trace 0 次 `cell_click`。修复后 `scroll_after.measurement` 仍记 276、`tail_measurement=178`；`last_page_skip_rows` 记 `measurement_conflict=true`、`calculation=measured_tail`、`tail_estimate.total_displacement=742`、`skip_rows=0`。
 
 这里的“跳过行数”与 `skip_locked_essence` / `skip_deprecated_essence`、`EssenceQuality.SKIP` 都无关。
 
@@ -516,8 +539,8 @@
 | `redundant_cleanup_trigger` | `scan_complete` | 仅自然完成 / 所有情况（含手动停止） |
 | `redundant_action` | `deprecate` | 冗余基质的动作；经 `decide_actions(target_action=redundant_action)` 执行 |
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
-| `fix_grid_row_offset_after_page_flip` | `true` | 翻页后暗带行对齐；拖动已判定到底（`is_last_page=True`）时不执行；对齐后再次检测到底的情况已先对齐；清理导航会复现 |
-| `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本 |
+| `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；无实测锚点时失败或 >±50% 行高回退配置网格；末页用实测净位移锚定行对齐）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
+| `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本；前端开关已移除，迁移到 v12 时强制关闭 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |
 
@@ -550,12 +573,18 @@
 15. **`DEPRECATE_IF_MISSING_STATS` 的“缺少词条”只看三种语义类型的 stat 是否存在，不看等级是否识别。** 一次属性/类型漏识别可能触发弃用；风险较高的开关，默认 `trash_action` 是 `UNLOCK`，并不会自动弃用。
 16. **`HIGH_LEVEL_ONLY` 不做武器/自定义匹配，命中后没有 `matched_weapon_ids`。** 不要把它和 `PROCESS` 一样理解；它的 TREASURE 通常没有武器归属；日志里“不匹配任何已实装武器”是误导性文案。开启独立设置时它甚至不要求全局 `high_level_treasure_enabled`。`PROCESS` 则始终使用全局高等级设置，`non_five_star_separate_high_level_settings` 对 `PROCESS` 不生效。
 17. **“三项相加”相关的三个 SUM 不是同一个东西。** `TreasureMatchMode.SUM` 是匹配模式；`SumMode`（`level`/`weighted`/`grease`）是折算方式；`KeepBestMode.SUM` 是留大弃小的比较方式。`TreasureMatchMode.SUM` 必须配合 `*_sum_mode` 与对应阈值；`KeepBestMode.SUM` 只用于 `same_type_keep_best_mode`。自定义宝藏的 `treasure_essence_match_mode` 并未实现求和，设成 `sum` 时按 `all(matches)` 处理（不要求三槽都配置），不等价于 `TreasureMatchMode.ALL` 或求和（前端目前固定 `all`）。
-18. **翻页/对齐不是“固定 45 格”的静态布局。** 生产用 `DynamicResolutionProfile`；1080p 是 9×5，2560×1080 是 13×5，1920×1200 是 9×6。`Resolution1080p` 是基准/测试 profile，不是运行时网格来源；它与动态 profile 在 1920×1080 下当前并不完全一致（见第 9.1/9.2 节）。`is_last_page` 是“下一轮是最后一页”，不是“当前页扫完”。
+18. **翻页/对齐不是“固定 45 格”的静态布局。** 生产用 `DynamicResolutionProfile`；1080p 是 9×5，2560×1080 是 13×5，1920×1200 是 9×6。`Resolution1080p` 是基准/测试 profile，不是运行时网格来源；它与动态 profile 在 1920×1080 下当前并不完全一致（见第 9.1/9.2 节）。`is_last_page` 在翻页阶段是“下一轮是最后一页”，不是“当前页扫完”；到 `page_start` 时还包含“占用检测发现末尾空位”。
 19. **过冲校正不是完整回滚。** 只回滚 `_cleanup_records`；首行首遍的计数、认领、点击动作保留。首行重复用“稀有度+属性+等级”指纹，同属性同等级的不同实体不可区分；被角标跳过或 `MAYBE` 的格子不参与判定。
 20. **冗余清理有严格前提，且不等于“同级重复都清”。** 必须 `by_weapon` + 上限开启 + 实验开关开启；只处理本次扫描的宝藏记录；只有被 `UPGRADE` 释放的旧持有者会成为冗余；精确同等级通常不会。前端“相同/更好”的描述与代码有偏差（见第 9.2 节）。清理回访使用 `redundant_action`，不复用 `treasure_action`/`trash_action`。
 21. **不要用旧引擎方法推断现行认领规则。** `ScannerEngine._assign_essence_to_weapon` 及其 `_skip_exact_level_counts` 只在旧单元测试中调用，扫描主流程用 `ClaimContext`；其中的“同等级跳过”不是现行 `equal_skips` 机制。`_get_display_essence_counts` 的组扫描计数也不是保留/落盘计数。
 22. **单次识别 ≠ 扫描。** `recognize_once` 不读角标跳过开关、不认领、不动作、不统计、不落盘；它仍会读面板状态并在 `MAYBE` 时直接返回（但不会输出分类日志）。不要把单次识别的日志当作一次完整扫描的“最终评估”。
 23. **`check_scene` 不能可靠检测“运行中缩放窗口”。** 它比较的是 `ScalingImageSource` 缓存的逻辑尺寸与 `profile.RESOLUTION`；同一轮创建后再调整窗口不会更新缓存，截图/点击仍按旧尺寸和旧 scale 处理。不要因为日志里写着“运行过程中窗口被调整了大小”就以为它会实时拦截；保持窗口尺寸不变即可。
+24. **末尾空位不是“分类 SKIP”，也不是“跳过行数”。** `page_occupancy` 只判断每格有没有卡片；空位不点击、不识别、不计数。占用检测不可用（整页无卡、占用不连续、截图失败等）时会保守按全网格点击，`available=False` 不等于“整页都没卡”。非连续占用也会回退全点，避免漏卡。
+25. **不要把拖动指令距离当实际画面位移，也不要把“整帧实测失败”直接等同于只能回退指令距离。** `progressive_drag` 返回的 `actual_distance` 是指针移动指令（含触发停止步与触底额外滚两行），触底后超出最大滚动量的部分会被游戏 clamp/弹回；末页跳行优先用翻页前后稳定帧配准得到的 `measured_displacement`。整帧因两页无重叠而失败，或给出与补测滚动行数冲突的行周期伪位移时，用额外滚动段实测 + 两页有效偏移同余关系补出总位移（`calculation=measured_tail`、`tail_estimate`；冲突时 `measurement_conflict=true`，见 6.6）；只有额外段也测不到或页偏移来源不可靠时才回退指令距离。回退时新代码会用 `actual_drag - extra_drag` 还原原始拖动距离；未知 `extra_drag` 时才沿用减一行口径，且都会把滚动行数夹到 `[0, total_rows]`。`scroll_start`/`scroll_after` 的帧必须分别取拖动前与回弹稳定后的画面。
+26. **末页“实测位移小于整页行高”要区分两种原因。** (a) 列表末尾按内容底端对齐，最后一行不必落在行边界（如 `161221` 实测 256px vs 两行 310px）——这是正常终态，跳行用 `ceil(实测/行高)` 吸收，网格行对齐必须用“上一页有效偏移 + 实测净位移”推导锚点，不要因为期望偏移超过半行（如 +73px / 155px）就判超限回退，也不要把暗带相位绕回负值（如 -27 代替 +128）。(b) 滚动条亮点检测提前触发、额外滚动不够时，末页会真的少滚一段（`171357`：410px vs 真正触底约 447px，偏移 +108 vs 触底约 +72，末行 y≈930 vs ≈894），末行被底栏遮住——现在靠 `_LAST_PAGE_EXTRA_ROWS = 2` 多拖两行越过余量；判断是否触底看 `grid_calibration.offset`/末行 y 是否已到约 +72 / y≈894，而不是只看“是否检测到滚动条到底”。
+27. **末页最后一行被底部渐变遮住半截，不等于“没有锁定/弃用角标”，也不要只靠角标回退。** 若已真正触底（1080p 有效偏移约 +72、末行 y≈894），末行仍落在底部渐变里，角标下半部被暗色盖住，普通灰度匹配掉到 0.33~0.42；这时靠高通滤波后的颜色/灰度通道回退（`163448`、`170417` 均能命中）。若末行明显更低（如 `171357` 的 y≈930、偏移 +108），角标完全落在底部操作栏下方，回退也无能为力——这是滚动没到真正底端，要靠触底额外拖两行解决。排查时先看网格偏移/末行 y 是否已到触底位置，再看角标分数；`actual_markers` 整帧调试仍按普通灰度阈值，可能看不到被渐变压暗的角标，正式跳过看 `page_start.skipped_cells` / `skip_marker_scan.cells`。
+28. **把 `fallback=false` 当成“整帧实测一定有效”，或把 `measurement.valid=false` 当成只能按 raw 跳行**：`last_page_skip_rows` 的 `fallback` 只表示是否退回指令距离。`calculation=measured_tail` 且 `fallback=false` 时，整帧 `measurement` 可能 `valid=false`（整页翻出、两页无重叠），也可能 `valid=true` 但为行周期伪位移（`measurement_conflict=true`），实际采用 `tail_estimate.total_displacement`；`tail_measurement` 是额外滚动段的前后帧配准结果。排查时先看 `calculation`、`measurement_conflict`、`tail_estimate` 与 `measurement.reason`，不要只看整帧 `measurement` 或只按 `raw_drag` 估算。
+29. **把整帧 `measurement.valid=true` 当成末页一定按它跳行**：整帧在两页无重叠时仍可能靠重复的卡片行纹理得到 support≥3 的伪位移（`182315`：276px，候选 121/276/431/586 相差整行；真值 742px）。此时 `last_page_skip_rows.measurement.valid=true`，但 `measurement_conflict=true`、`calculation=measured_tail`，采用 `tail_estimate.total_displacement=742`。只按 `measurement.displacement=276` 会算成滚动 2 行、跳过 3 行，漏掉末页 row0 的 9 张。
 
 ## 9. 核对出的矛盾、不清晰处与“待确认”
 
@@ -616,7 +645,9 @@
 | 动作判定与点击类型 | `core/scanner/action_logic.py::decide_actions`、`ActionType`、`ScannerAction` |
 | 配置字段/默认值/枚举/迁移 | `schemas/user_setting.py`（`Action`、`NonFiveStarBehavior`、`TreasureMatchMode`、`SameTypeGroupMode`、`KeepBestMode`、`SumMode`、`CleanupTriggerMode`、`UserSetting`） |
 | 宝藏基质配置结构 | `schemas/profile.py`（`TreasureMatrixEntry`、`ProfileData.treasure_matrix`、`CUSTOM_ID_PREFIX`） |
-| 单页扫描 / 自动翻页 / 跳过行数 / 过冲 / 行对齐 | `core/scanner/engine.py`（`ScannerEngine`、`DraggableScannerEngine`、`_execute_grid_scan`、`_scan_current_page`、`_scan_single_row`、`_progressive_drag`、`_calculate_skip_rows`、`_align_grid_rows_after_drag`、`_detect_grid_row_offset`、`_correct_overscroll`） |
+| 单页扫描 / 自动翻页 / 跳过行数 / 过冲 / 行对齐 / 网格校准 | `core/scanner/engine.py`（`ScannerEngine`、`DraggableScannerEngine`、`_execute_grid_scan`、`_scan_current_page`、`_scan_single_row`、`_progressive_drag`、`_calculate_skip_rows`、`_align_grid_rows_after_drag`、`_detect_grid_row_offset`、`_calibrate_page_grid`、`_inspect_page_occupancy`、`_correct_overscroll`） |
+| 卡片占用检测与末尾空位 | `core/scanner/page_occupancy.py`（`detect_page_occupancy`、`PageOccupancy`、`OccupancyCell`、`occupancy_debug_payload`）；调用方 `engine.py::_inspect_page_occupancy` / `_scan_current_page` |
+| 翻页净位移测量 | `core/scanner/scroll_measurement.py`（`measure_scroll_displacement`、`ScrollDisplacement`、`ScrollCluster`）；调用方 `engine.py::_measure_scroll_displacement`、`_capture_settled_scroll_frame` |
 | 滚动条检测与回页首 | `core/scanner/engine.py::_check_scrollbar_at_bottom`、`_check_scrollbar_at_top`、`_scrollbar_check_roi`、`_reset_to_first_page` |
 | 冗余清理 | `core/scanner/engine.py::_init_cleanup_state`、`_maybe_run_cleanup`、`_run_cleanup`、`_visit_cleanup_records`、`_advance_to_page`、`_record_cleanup_claim`、`_release_cleanup_holder`、`_get_essence_hash` |
 | 统计口径 | `core/scanner/engine.py::_log_scan_summary`、`_get_display_essence_counts`；`core/scanner/claimer.py::ClaimContext.get_group_scanned_counts` |

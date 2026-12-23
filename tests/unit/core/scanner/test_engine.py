@@ -1,4 +1,5 @@
 import threading
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -29,6 +30,7 @@ from endfield_essence_recognizer.core.scanner.engine import (
     ScannerEngine,
 )
 from endfield_essence_recognizer.core.scanner.models import (
+    EssenceData,
     EssenceQuality,
     EvaluationResult,
 )
@@ -400,8 +402,8 @@ def test_scanner_engine_screenshot_count(
     stop_event = threading.Event()
     engine.execute(stop_event)
 
-    # 1 call for check_scene + 1 call for recognize_essence
-    assert image_source.screenshot.call_count == 2
+    # check_scene + 每页卡片占用检测 + recognize_essence；单行网格无法校准暗带，不额外截图
+    assert image_source.screenshot.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -1528,8 +1530,10 @@ def test_progressive_drag_captures_frame_before_extra_scroll(
         page=5,
     )
 
-    assert distance == 308
+    # 原始拖动 153px + 触底额外拖动两行（2 × 155 = 310px）。
+    assert distance == 463
     assert is_last_page is True
+    assert engine._last_scroll_extra_drag == 310
     extra = [
         (kind, data, frame)
         for kind, data, frame in sink.events
@@ -1539,9 +1543,1578 @@ def test_progressive_drag_captures_frame_before_extra_scroll(
     _kind, data, frame = extra[0]
     assert data["page"] == 5
     assert data["raw_distance"] == 153
-    assert data["extra_drag"] == 155
+    assert data["extra_drag"] == 310
     assert frame is not None
     assert frame.shape == (1080, 1920, 3)
+    assert engine._last_scroll_pre_extra_frame is frame
 
     kinds = [kind for kind, _data, _frame in sink.events]
     assert kinds.index("scroll_extra_row") < kinds.index("scroll_end")
+
+
+def test_progressive_drag_captures_pre_extra_frame_without_debug_sink(
+    mock_scanner_context, mock_profile
+):
+    """正式扫描没有调试接收器时，也要保留额外滚动前的帧供额外段实测。"""
+
+    class FakeWindowActions:
+        def __init__(self):
+            self.calls = 0
+
+        def progressive_drag(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return 153, True
+            return kwargs.get("max_drag", 0), False
+
+        def wait(self, _seconds):
+            pass
+
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(1920, 1080),
+        window_actions=FakeWindowActions(),
+        user_setting_manager=MagicMock(),
+        profile=mock_profile,
+    )
+
+    distance, is_last_page = engine._progressive_drag(
+        Point(750, 870),
+        Point(750, 50),
+        None,
+        threading.Event(),
+        step=50,
+        max_drag=820,
+        row_height=155,
+        page=5,
+    )
+
+    assert distance == 463
+    assert is_last_page is True
+    assert engine._last_scroll_pre_extra_frame is not None
+    assert engine._last_scroll_pre_extra_frame.shape == (1080, 1920, 3)
+    assert engine._last_scroll_tail_measurement is None
+
+
+def _make_dark_band_frame(
+    icon_y_list: list[int],
+    icon_x_list: list[int],
+    *,
+    offset: int,
+    width: int = 1920,
+    height: int = 1080,
+) -> np.ndarray:
+    """生成带卡片亮背景与偏移暗带的整帧，用于网格校准整链路测试。"""
+    expected_gaps = [
+        (icon_y_list[index] + icon_y_list[index + 1]) / 2.0
+        for index in range(len(icon_y_list) - 1)
+    ]
+    actual_gaps = [int(round(gap + offset)) for gap in expected_gaps]
+    return _make_screenshot_with_gaps(width, height, actual_gaps)
+
+
+class _EventSink:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, object], object | None]] = []
+
+    def emit(self, kind: str, data=None, frame=None) -> None:
+        self.events.append((kind, data or {}, frame))
+
+
+def test_grid_calibration_applies_effective_grid_to_base_scan(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """首屏暗带偏移 +20px 时，单页扫描的点击与搜索窗都应按有效网格执行。"""
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300, 400]
+    image_source = GapDetectImageSource(
+        _make_dark_band_frame([200, 300, 400], [100], offset=20)
+    )
+    window_actions = MockWindowActions()
+    sink = _EventSink()
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=image_source,
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    engine.execute(threading.Event())
+
+    assert window_actions.click_calls == [(100, 220), (100, 320), (100, 420)]
+    calibration = next(
+        data for kind, data, _frame in sink.events if kind == "grid_calibration"
+    )
+    assert calibration["offset"] == 20
+    assert calibration["raw_offset"] == 20
+    assert calibration["source"] == "dark_bands"
+    assert calibration["reason"] == "applied"
+    assert calibration["trigger"] == "page_start"
+    page_start = next(
+        data for kind, data, _frame in sink.events if kind == "page_start"
+    )
+    assert page_start["grid_row_offset"] == 20
+    assert page_start["single_page"] is True
+
+
+def test_grid_calibration_falls_back_when_offset_out_of_range(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """超过 ±50% 行高的暗带偏移不可信，应回退配置网格并保留原始值供排查。"""
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300, 400]
+    image_source = GapDetectImageSource(
+        _make_dark_band_frame([200, 300, 400], [100], offset=80)
+    )
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=image_source,
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    calibration = engine._calibrate_page_grid(
+        1,
+        [100],
+        [200, 300, 400],
+        enabled=True,
+        trigger="page_start",
+    )
+
+    assert calibration.offset == 0
+    assert calibration.raw_offset == 80
+    assert calibration.source == "config_fallback"
+    assert calibration.reason == "offset_out_of_range"
+    assert calibration.max_offset == 50
+    assert engine._page_grid_offsets == {1: 0}
+    event = next(
+        data for kind, data, _frame in sink.events if kind == "grid_calibration"
+    )
+    assert event["offset"] == 0
+    assert event["raw_offset"] == 80
+    assert event["source"] == "config_fallback"
+    assert event["reason"] == "offset_out_of_range"
+
+
+@pytest.mark.parametrize(
+    ("previous_offset", "displacement", "row_height", "expected"),
+    [
+        (18, 256, 155, 72),
+        (4, 256, 155, 58),
+        (51, 308, 155, 53),
+        # 1920×1080 的 171357：第 1 页 +54、真正触底约 447 → 触底页 +72；
+        # 只补一行时实测 410 → +109（末行 y≈930，比触底低 36px）。
+        (54, 447, 155, 72),
+        (54, 410, 155, 109),
+        (18, 200, 155, 128),
+        (18, 236, 155, 92),
+        (18, 310, 155, 18),
+        (18, 0, 155, 18),
+        (18, 256, 0, 18),
+    ],
+)
+def test_expected_grid_offset_after_scroll_keeps_row_alignment(
+    previous_offset, displacement, row_height, expected
+):
+    """由上一页偏移与实测净位移推导的锚点应保持行索引连续，不被半行取模绕回。"""
+    assert (
+        scanner_engine_module._expected_grid_offset_after_scroll(
+            previous_offset, displacement, row_height
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("previous_offset", "current_offset", "raw_drag", "tail", "expected"),
+    [
+        # 180029：整页翻出，原始 614 + 额外段 191 = 753（4.86 行），总位移 753。
+        (16, 38, 614, 191, (562, 753)),
+        # 175953：原始 665 + 额外段 176 = 790（5.10 行），总位移 790。
+        (52, 37, 665, 176, (614, 790)),
+        # 171357（旧单行额外滚动）：原始 358 + 额外段 103 = 411，总位移 411。
+        (54, 108, 358, 103, (308, 411)),
+        # 161221：原始 205 + 额外段 103 = 308，但内容只移动 256（末尾对齐）。
+        (18, 72, 205, 103, (153, 256)),
+        # 原始拖动几乎没推动内容（142414 型）：原始段 0，额外段 101。
+        (6, 60, 153, 101, (0, 101)),
+    ],
+)
+def test_estimate_displacement_from_tail_reconstructs_total_displacement(
+    previous_offset, current_offset, raw_drag, tail, expected
+):
+    """整帧无重叠时，用页偏移同余关系与额外段实测拼出原始段和总位移。"""
+    assert (
+        scanner_engine_module._estimate_displacement_from_tail(
+            previous_offset, current_offset, raw_drag, tail, 155
+        )
+        == expected
+    )
+
+
+def test_estimate_displacement_from_tail_rejects_invalid_inputs():
+    """行高非法或同余解为负时不应编造位移，调用方应继续走纯指令回退。"""
+    assert (
+        scanner_engine_module._estimate_displacement_from_tail(16, 38, 614, 191, 0)
+        is None
+    )
+    assert (
+        scanner_engine_module._estimate_displacement_from_tail(16, 38, 0, 191, 155)
+        is None
+    )
+
+
+def test_grid_calibration_accepts_offset_above_old_45_percent_cap(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """欠滚动到 47% 行高（73/155px）仍属正常相位，不应被旧 45% 上限拒绝。"""
+    icon_y_list = [200, 355, 510, 665, 820]
+    image_source = GapDetectImageSource(
+        _make_dark_band_frame(icon_y_list, [100], offset=73)
+    )
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=image_source,
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    calibration = engine._calibrate_page_grid(
+        2,
+        [100],
+        icon_y_list,
+        enabled=True,
+        trigger="page_start",
+    )
+
+    assert calibration.raw_offset is not None
+    assert abs(calibration.raw_offset - 73) <= 1
+    assert abs(calibration.offset - 73) <= 1
+    assert calibration.offset > 70
+    assert calibration.expected_offset is None
+    assert calibration.source == "dark_bands"
+    assert calibration.reason == "applied"
+    assert calibration.max_offset == 78
+
+
+def test_grid_calibration_aligns_wrapped_dark_band_to_measured_anchor(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """实测锚点 128px 时，暗带同余结果 -27px 应对齐到 128px 而不是保留负值。"""
+    icon_y_list = [200, 355, 510, 665, 820]
+    image_source = GapDetectImageSource(
+        _make_dark_band_frame(icon_y_list, [100], offset=-27)
+    )
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=image_source,
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    calibration = engine._calibrate_page_grid(
+        2,
+        [100],
+        icon_y_list,
+        enabled=True,
+        trigger="page_start",
+        expected_offset=128,
+    )
+
+    assert calibration.raw_offset is not None
+    assert calibration.raw_offset < 0
+    assert calibration.raw_aligned_offset is not None
+    assert abs(calibration.offset - 128) <= 2
+    assert calibration.offset > calibration.max_offset
+    assert calibration.expected_offset == 128
+    assert calibration.source == "measured_shift"
+    assert calibration.reason == "applied"
+    event = next(
+        data for kind, data, _frame in sink.events if kind == "grid_calibration"
+    )
+    assert event["expected_offset"] == 128
+    assert event["raw_aligned_offset"] == calibration.raw_aligned_offset
+    assert event["source"] == "measured_shift"
+
+
+def test_grid_calibration_uses_measured_anchor_when_dark_bands_unavailable(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """暗带检测失败时，末页仍用实测锚点定位网格并记录原因。"""
+    icon_y_list = [200, 355, 510, 665, 820]
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    monkeypatch.setattr(engine, "_detect_grid_row_offset", MagicMock(return_value=None))
+
+    calibration = engine._calibrate_page_grid(
+        2,
+        [100],
+        icon_y_list,
+        enabled=True,
+        trigger="page_start",
+        expected_offset=72,
+    )
+
+    assert calibration.offset == 72
+    assert calibration.raw_offset is None
+    assert calibration.raw_aligned_offset is None
+    assert calibration.expected_offset == 72
+    assert calibration.source == "measured_shift"
+    assert calibration.reason == "dark_bands_unavailable"
+
+
+def test_grid_calibration_disabled_skips_dark_band_detection(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """关闭行对齐开关时不应截图检测暗带，直接使用配置网格。"""
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300, 400]
+    image_source = MagicMock()
+    image_source.get_client_size.return_value = (1920, 1080)
+    sink = _EventSink()
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=image_source,
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    calibration = engine._calibrate_page_grid(
+        1,
+        [100],
+        [200, 300, 400],
+        enabled=False,
+        trigger="page_start",
+    )
+
+    assert calibration.offset == 0
+    assert calibration.raw_offset is None
+    assert calibration.source == "config"
+    assert calibration.reason == "disabled_by_setting"
+    image_source.screenshot.assert_not_called()
+    kinds = [kind for kind, _data, _frame in sink.events]
+    assert kinds == ["grid_calibration"]
+
+
+def test_draggable_engine_calibrates_each_page_and_scans_effective_rows(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """每页都按暗带校准，并把有效行坐标传给首行/整页扫描。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    scan_row = MagicMock(return_value=False)
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine,
+        "_detect_grid_row_offset",
+        MagicMock(side_effect=[50, 6, 53]),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(800, False), (100, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    page_starts = [data for kind, data, _frame in sink.events if kind == "page_start"]
+    assert [data["grid_row_offset"] for data in page_starts] == [50, 6, 53]
+    assert [data["is_last_page"] for data in page_starts] == [False, False, True]
+    assert engine._page_grid_offsets == {1: 50, 2: 6, 3: 53}
+
+    # 第 1 页整页；第 2 页先扫首行再扫剩余行；第 3 页（末页）从 start_row=2 开始。
+    assert [call.kwargs["start_row_index"] for call in scan_page.call_args_list] == [
+        0,
+        1,
+        2,
+    ]
+    assert [call.args[3] for call in scan_page.call_args_list] == [
+        [250, 405, 560],
+        [206, 361, 516],
+        [253, 408, 563],
+    ]
+    assert scan_row.call_args.args[4] == [206, 361, 516]
+
+
+def test_draggable_engine_recalibrates_after_overscroll_correction(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """过冲 3/4 行校正改变了页面位置，重检角标与重扫首行都要用新校准偏移。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = True
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    scan_row = MagicMock(side_effect=[True, False])
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine,
+        "_detect_grid_row_offset",
+        MagicMock(side_effect=[50, 20, 5, 53]),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(800, False), (100, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(engine, "_correct_overscroll", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    calibrations = [
+        data for kind, data, _frame in sink.events if kind == "grid_calibration"
+    ]
+    assert [data["offset"] for data in calibrations] == [50, 20, 5, 53]
+    assert [data["trigger"] for data in calibrations] == [
+        "page_start",
+        "page_start",
+        "overscroll_correction",
+        "page_start",
+    ]
+    recheck = next(
+        data for kind, data, _frame in sink.events if kind == "skip_markers_recheck"
+    )
+    assert recheck["grid_row_offset"] == 5
+    # 第 2 页校正前首行用 +20，校正后重扫首行用 +5；随后剩余行也用 +5。
+    assert [call.args[4] for call in scan_row.call_args_list] == [
+        [220, 375, 530],
+        [205, 360, 515],
+    ]
+    page2_remaining = scan_page.call_args_list[1]
+    assert page2_remaining.kwargs["start_row_index"] == 1
+    assert page2_remaining.args[3] == [205, 360, 515]
+
+
+def _occupancy_stub(
+    occupied: set[tuple[int, int]],
+    *,
+    end_of_list: bool,
+    available: bool = True,
+):
+    """构造只含引擎所需字段的占位结果，用于隔离页面循环逻辑。"""
+    from endfield_essence_recognizer.core.scanner.page_occupancy import PageOccupancy
+
+    return PageOccupancy(
+        available=available,
+        end_of_list=end_of_list,
+        cells=[],
+        occupied_cells=frozenset(occupied),
+        content_rows=1 if end_of_list else 5,
+        first_empty=(0, 2) if end_of_list else None,
+        reason="ok" if available else "no_cards_detected",
+        warnings=[],
+    )
+
+
+def test_inspect_page_occupancy_detects_trailing_empty_and_emits_event(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """整页占用检测应找出末尾空位，并把单元格与采样窗口写入调试事件。"""
+    icon_x_list = [100, 300, 500]
+    icon_y_list = [207, 407]
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    for col in range(2):
+        center_x = icon_x_list[col]
+        center_y = icon_y_list[0]
+        frame[center_y - 80 : center_y + 80, center_x - 80 : center_x + 80] = 240
+
+    class _FrameSource:
+        def get_client_size(self):
+            return 1920, 1080
+
+        def screenshot(self, relative_region=None):
+            if relative_region is None:
+                return frame.copy()
+            return frame[
+                relative_region.y0 : relative_region.y1,
+                relative_region.x0 : relative_region.x1,
+            ].copy()
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=_FrameSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+
+    occupancy = engine._inspect_page_occupancy(
+        1,
+        icon_x_list,
+        icon_y_list,
+        row_height=200,
+        grid_row_offset=7,
+    )
+
+    assert occupancy.available is True
+    assert occupancy.end_of_list is True
+    assert occupancy.occupied_cells == frozenset({(0, 0), (0, 1)})
+    assert occupancy.content_rows == 1
+    assert occupancy.first_empty == (0, 2)
+
+    event = next(data for kind, data, _frame in sink.events if kind == "page_occupancy")
+    assert event["page"] == 1
+    assert event["trigger"] == "page_start"
+    assert event["grid_row_offset"] == 7
+    assert event["available"] is True
+    assert event["end_of_list"] is True
+    assert event["first_empty"] == [0, 2]
+    assert event["occupied_count"] == 2
+    assert event["content_rows"] == 1
+    assert [cell["state"] for cell in event["cells"][:4]] == [
+        "occupied",
+        "occupied",
+        "empty",
+        "empty",
+    ]
+    first_frame = next(
+        frame for kind, _data, frame in sink.events if kind == "page_occupancy"
+    )
+    assert first_frame is not None
+    assert first_frame.shape == (1080, 1920, 3)
+
+
+def test_base_engine_skips_cells_outside_occupied_prefix(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """单页扫描只点击占用前缀；末尾空位不点击、不识别。"""
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(return_value=_occupancy_stub({(0, 0), (0, 1)}, end_of_list=True)),
+    )
+    recognized: list[int] = []
+
+    def fake_recognize_essence(image_source, ctx, profile):
+        recognized.append(len(recognized))
+        return EssenceData(
+            stats=[None, None, None],
+            stat_types=[None, None, None],
+            levels=[None, None, None],
+            rarity=RarityLabel.OTHER,
+            abandon_label=AbandonStatusLabel.NOT_ABANDONED,
+            lock_label=LockStatusLabel.NOT_LOCKED,
+        )
+
+    monkeypatch.setattr(
+        scanner_engine_module, "recognize_essence", fake_recognize_essence
+    )
+
+    engine.execute(threading.Event())
+
+    assert engine._window_actions.click_calls == [(100, 200), (200, 200)]
+    assert len(recognized) == 2
+
+
+def test_draggable_engine_stops_after_occupancy_end_of_list(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """检测到末尾空位时本页即列表末尾，不再执行翻页拖动。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(return_value=_occupancy_stub({(0, 0), (0, 1)}, end_of_list=True)),
+    )
+    progressive_drag = MagicMock()
+    monkeypatch.setattr(engine, "_progressive_drag", progressive_drag)
+
+    engine.execute(threading.Event())
+
+    progressive_drag.assert_not_called()
+    page_start = next(
+        data for kind, data, _frame in sink.events if kind == "page_start"
+    )
+    assert page_start["is_last_page"] is True
+    assert page_start["end_of_list"] is True
+    assert page_start["occupied_count"] == 2
+    assert scan_page.call_args.kwargs["occupied_cells"] == frozenset({(0, 0), (0, 1)})
+
+
+def test_scan_current_page_skips_empty_tail_cells(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """传入占用前缀后，整页扫描在首个非占用格处停止本行与后续行。"""
+    mock_profile.essence_icon_x_list = [100, 200, 300]
+    mock_profile.essence_icon_y_list = [200, 355]
+    window_actions = MockWindowActions()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    engine._scanned_essence_hashes = set()
+    engine._skipped_marker_counts = Counter()
+    engine._cleanup_active = False
+    engine._cleanup_page_index = 1
+    engine._total_essence_count = 0
+    engine._quality_rarity_counts = Counter()
+    from endfield_essence_recognizer.core.scanner.claimer import ClaimContext
+
+    engine._claim_context = ClaimContext(
+        [],
+        mock_user_setting_manager.get_user_setting(),
+        mock_scanner_context.static_game_data,
+    )
+
+    def fake_recognize_essence(image_source, ctx, profile):
+        return EssenceData(
+            stats=[None, None, None],
+            stat_types=[None, None, None],
+            levels=[None, None, None],
+            rarity=RarityLabel.OTHER,
+            abandon_label=AbandonStatusLabel.NOT_ABANDONED,
+            lock_label=LockStatusLabel.NOT_LOCKED,
+        )
+
+    monkeypatch.setattr(
+        scanner_engine_module, "recognize_essence", fake_recognize_essence
+    )
+
+    engine._scan_current_page(
+        threading.Event(),
+        mock_user_setting_manager.get_user_setting(),
+        [100, 200, 300],
+        [200, 355],
+        start_row_index=0,
+        occupied_cells={(0, 0), (0, 1)},
+    )
+
+    assert window_actions.click_calls == [(100, 200), (200, 200)]
+
+
+def test_occupancy_recomputed_after_overscroll_correction(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """过冲校正后应重新检测占用；新结果判定末尾空位时本页扫完即停。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = True
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    scan_row = MagicMock(side_effect=[True, False])
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[50, 20, 5])
+    )
+    occupancy_mock = MagicMock(
+        side_effect=[
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=False),
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=False),
+            _occupancy_stub({(0, 0), (0, 1)}, end_of_list=True),
+        ]
+    )
+    monkeypatch.setattr(engine, "_inspect_page_occupancy", occupancy_mock)
+    progressive_drag = MagicMock(return_value=(800, False))
+    monkeypatch.setattr(engine, "_progressive_drag", progressive_drag)
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(engine, "_correct_overscroll", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    assert occupancy_mock.call_count == 3
+    assert (
+        occupancy_mock.call_args_list[-1].kwargs["trigger"] == "overscroll_correction"
+    )
+    progressive_drag.assert_called_once()
+    recheck = next(
+        data for kind, data, _frame in sink.events if kind == "skip_markers_recheck"
+    )
+    assert recheck["end_of_list"] is True
+    assert recheck["occupied_count"] == 2
+    page2_remaining = scan_page.call_args_list[1]
+    assert page2_remaining.kwargs["occupied_cells"] == frozenset({(0, 0), (0, 1)})
+
+
+def _scroll_measurement_stub(
+    *,
+    valid: bool,
+    displacement: int | None,
+    reason: str = "ok",
+):
+    from endfield_essence_recognizer.core.scanner.scroll_measurement import (
+        ScrollDisplacement,
+    )
+
+    return ScrollDisplacement(
+        valid=valid,
+        displacement=displacement,
+        reason=reason,
+        support=19 if valid else 1,
+        peak_score=0.999 if valid else 0.5,
+        total_score=18.9 if valid else 0.5,
+        candidate_count=19 if valid else 1,
+        expected_min=90,
+        expected_max=399,
+        clusters=[],
+    )
+
+
+def test_calculate_skip_rows_prefers_measured_displacement(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """有实测位移时按 ceil(实测/行高) 计算且不减 1；回退路径夹到 [0, total_rows]。"""
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    # 实测位移：256 / 155 -> 2 行；308 / 155 -> 2 行；775 / 155 -> 5 行。
+    assert engine._calculate_skip_rows(360, 155, 5, measured_displacement=256) == 3
+    assert engine._calculate_skip_rows(360, 155, 5, measured_displacement=308) == 3
+    assert engine._calculate_skip_rows(975, 155, 5, measured_displacement=775) == 0
+
+    # 回退路径：触发停止步已计入指令距离；375 指令 -> ceil(375/155)-1=2 -> skip 3。
+    assert engine._calculate_skip_rows(360, 155, 5) == 3
+    # 整页拖动到边界时滚动行数超过总行数，必须夹住，不能返回负跳过行数。
+    assert engine._calculate_skip_rows(975, 155, 5) == 0
+    assert engine._calculate_skip_rows(0, 155, 5) == 0
+
+
+def test_calculate_skip_rows_fallback_deducts_extra_drag(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """回退口径知道额外滚动距离时，按额外滚动之前的原始拖动距离估算滚动行数。"""
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    # 总指令 668 = 原始 358 + 额外 310；原始 358 / 155 -> 3 行，跳过 2 行。
+    assert engine._calculate_skip_rows(668, 155, 5, extra_drag=310) == 2
+    # 旧式单行额外滚动（155）同样只按原始 358 估算。
+    assert engine._calculate_skip_rows(513, 155, 5, extra_drag=155) == 2
+    # 原始 665 / 155 -> 5 行，夹住后跳过 0 行。
+    assert engine._calculate_skip_rows(975, 155, 5, extra_drag=310) == 0
+    # 未提供额外滚动距离时保留旧口径：ceil(668/155)-1=4，跳过 1 行。
+    assert engine._calculate_skip_rows(668, 155, 5) == 1
+
+
+def test_last_page_skip_rows_uses_measured_displacement(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """末页跳行应使用翻页前后帧实测位移，并在事件中记录测量细节。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(820, False), (360, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    measure_mock = MagicMock(
+        return_value=_scroll_measurement_stub(valid=True, displacement=256)
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    # 只有真正到达末页的那次翻页需要测量；预期区间由指令距离 360 / 行高 155 推导。
+    assert measure_mock.call_count == 1
+    assert measure_mock.call_args.kwargs == {}
+    call = measure_mock.call_args.args
+    assert call[1].shape == (1080, 1920, 3)
+    assert call[2] == [100]
+    assert call[3] == [200, 355, 510, 665, 820]
+    assert call[4] == 155
+    assert call[5] == 360
+    assert measure_mock.call_args.kwargs == {}
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert [data["measured_displacement"] for data in scroll_after] == [None, 256]
+    assert scroll_after[0]["measurement"] is None
+    assert scroll_after[1]["measurement"]["valid"] is True
+    assert scroll_after[1]["measurement"]["displacement"] == 256
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["page"] == 3
+    assert skip_event["measured_displacement"] == 256
+    assert skip_event["scrolled_rows"] == 2
+    assert skip_event["skip_rows"] == 3
+    assert skip_event["start_row"] == 3
+    assert skip_event["calculation"] == "measured"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["measurement_conflict"] is False
+    assert skip_event["measurement"]["displacement"] == 256
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
+
+
+def test_last_page_skip_rows_uses_tail_measurement_when_pages_do_not_overlap(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整页翻出导致整帧实测失败时，用额外段实测拼出 753px，末页应从第 1 行开始扫。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[16, 38])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    pre_extra_frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = pre_extra_frame
+        engine._last_scroll_extra_drag = 310
+        return 924, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    measure_mock = MagicMock(
+        side_effect=[
+            _scroll_measurement_stub(
+                valid=False, displacement=None, reason="low_confidence"
+            ),
+            _scroll_measurement_stub(valid=True, displacement=191),
+        ]
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    # 第一次是翻页前后整帧配准（无重叠，失败）；第二次是额外滚动段配准（成功）。
+    assert measure_mock.call_count == 2
+    full_call = measure_mock.call_args_list[0].args
+    tail_call = measure_mock.call_args_list[1].args
+    assert full_call[5] == 924
+    assert tail_call[0] is pre_extra_frame
+    assert tail_call[5] == 310
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert scroll_after[-1]["measured_displacement"] is None
+    assert scroll_after[-1]["tail_measurement"]["valid"] is True
+    assert scroll_after[-1]["tail_measurement"]["displacement"] == 191
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["extra_drag"] == 310
+    assert skip_event["raw_drag"] == 614
+    assert skip_event["measured_displacement"] == 753
+    assert skip_event["scrolled_rows"] == 5
+    assert skip_event["skip_rows"] == 0
+    assert skip_event["start_row"] == 0
+    assert skip_event["calculation"] == "measured_tail"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement_conflict"] is False
+    assert skip_event["tail_measurement"]["displacement"] == 191
+    assert skip_event["tail_estimate"] == {
+        "previous_offset": 16,
+        "current_offset": 38,
+        "raw_drag": 614,
+        "pre_extra_displacement": 562,
+        "tail_displacement": 191,
+        "total_displacement": 753,
+    }
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 0
+
+
+def test_last_page_skip_rows_prefers_tail_when_full_measurement_hits_row_alias(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整帧误匹配到差 3 行的行周期伪位移 276px 时，用额外段补测 742px 从第 1 行扫。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[4, 37])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    pre_extra_frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = pre_extra_frame
+        engine._last_scroll_extra_drag = 310
+        return 924, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    measure_mock = MagicMock(
+        side_effect=[
+            _scroll_measurement_stub(valid=True, displacement=276),
+            _scroll_measurement_stub(valid=True, displacement=178),
+        ]
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    # 整帧实测与额外段实测都会执行；即使整帧有效也要用补测校验行数。
+    assert measure_mock.call_count == 2
+    assert measure_mock.call_args_list[0].args[5] == 924
+    assert measure_mock.call_args_list[1].args[0] is pre_extra_frame
+    assert measure_mock.call_args_list[1].args[5] == 310
+
+    scroll_after = [
+        data for kind, data, _frame in sink.events if kind == "scroll_after"
+    ]
+    assert scroll_after[-1]["measured_displacement"] == 276
+    assert scroll_after[-1]["tail_measurement"]["valid"] is True
+    assert scroll_after[-1]["tail_measurement"]["displacement"] == 178
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["actual_drag"] == 924
+    assert skip_event["extra_drag"] == 310
+    assert skip_event["raw_drag"] == 614
+    assert skip_event["measurement"]["valid"] is True
+    assert skip_event["measurement"]["displacement"] == 276
+    assert skip_event["measurement_conflict"] is True
+    assert skip_event["measured_displacement"] == 742
+    assert skip_event["scrolled_rows"] == 5
+    assert skip_event["skip_rows"] == 0
+    assert skip_event["start_row"] == 0
+    assert skip_event["calculation"] == "measured_tail"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["tail_measurement"]["displacement"] == 178
+    assert skip_event["tail_estimate"] == {
+        "previous_offset": 4,
+        "current_offset": 37,
+        "raw_drag": 614,
+        "pre_extra_displacement": 564,
+        "tail_displacement": 178,
+        "total_displacement": 742,
+    }
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 0
+
+
+def test_last_page_skip_rows_keeps_full_measurement_when_tail_agrees(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整帧 410px 与额外段补测 411px 只差 1px 且同为 3 行时，仍采用整帧实测。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[54, 108])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    pre_extra_frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = pre_extra_frame
+        engine._last_scroll_extra_drag = 155
+        return 513, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    measure_mock = MagicMock(
+        side_effect=[
+            _scroll_measurement_stub(valid=True, displacement=410),
+            _scroll_measurement_stub(valid=True, displacement=103),
+        ]
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    assert measure_mock.call_count == 2
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["raw_drag"] == 358
+    assert skip_event["measurement_conflict"] is False
+    assert skip_event["measured_displacement"] == 410
+    assert skip_event["scrolled_rows"] == 3
+    assert skip_event["skip_rows"] == 2
+    assert skip_event["start_row"] == 2
+    assert skip_event["calculation"] == "measured"
+    assert skip_event["fallback"] is False
+    assert skip_event["fallback_reason"] is None
+    assert skip_event["tail_measurement"]["displacement"] == 103
+    assert skip_event["tail_estimate"] is None
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 2
+
+
+def test_last_page_skip_rows_falls_back_when_tail_measurement_invalid(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """整帧与额外段都测不到位移时，仍按原始拖动指令回退并记录测量原因。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[16, 38])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_inspect_page_occupancy",
+        MagicMock(
+            side_effect=[
+                _occupancy_stub(set(), end_of_list=False),
+                _occupancy_stub({(row, 0) for row in range(5)}, end_of_list=True),
+            ]
+        ),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        engine._last_scroll_pre_extra_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        engine._last_scroll_extra_drag = 310
+        return 924, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    monkeypatch.setattr(
+        engine,
+        "_measure_scroll_displacement",
+        MagicMock(
+            return_value=_scroll_measurement_stub(
+                valid=False, displacement=None, reason="low_confidence"
+            )
+        ),
+    )
+
+    engine.execute(threading.Event())
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["measured_displacement"] is None
+    assert skip_event["scrolled_rows"] == 4
+    assert skip_event["skip_rows"] == 1
+    assert skip_event["start_row"] == 1
+    assert skip_event["calculation"] == "command_fallback"
+    assert skip_event["fallback"] is True
+    assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement_conflict"] is False
+    assert skip_event["tail_measurement"]["valid"] is False
+    assert skip_event["tail_estimate"] is None
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 1
+
+
+def test_last_page_under_scroll_anchors_grid_to_measured_displacement(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """末页欠滚动（实测 256 / 整页 310）时，用实测锚点把有效网格放到 73px 并识别末尾空位。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = True
+    setting.fix_page_flip_overscroll = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine, "_detect_grid_row_offset", MagicMock(side_effect=[18, 73])
+    )
+    page2_occupied = {(row, col) for row in range(4) for col in range(13)} | {
+        (4, col) for col in range(7)
+    }
+    inspect_occupancy = MagicMock(
+        side_effect=[
+            _occupancy_stub(set(), end_of_list=False),
+            _occupancy_stub(page2_occupied, end_of_list=True),
+        ]
+    )
+    monkeypatch.setattr(engine, "_inspect_page_occupancy", inspect_occupancy)
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(return_value=(360, True)),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        engine,
+        "_measure_scroll_displacement",
+        MagicMock(return_value=_scroll_measurement_stub(valid=True, displacement=256)),
+    )
+
+    engine.execute(threading.Event())
+
+    calibrations = [
+        data for kind, data, _frame in sink.events if kind == "grid_calibration"
+    ]
+    assert [data["offset"] for data in calibrations] == [18, 73]
+    assert [data["raw_offset"] for data in calibrations] == [18, 73]
+    assert [data["expected_offset"] for data in calibrations] == [None, 72]
+    assert [data["source"] for data in calibrations] == [
+        "dark_bands",
+        "measured_shift",
+    ]
+    assert [data["reason"] for data in calibrations] == ["applied", "applied"]
+    assert engine._page_grid_offsets == {1: 18, 2: 73}
+
+    page_starts = [data for kind, data, _frame in sink.events if kind == "page_start"]
+    assert [data["grid_row_offset"] for data in page_starts] == [18, 73]
+    assert [data["is_last_page"] for data in page_starts] == [False, True]
+    assert [data["end_of_list"] for data in page_starts] == [False, True]
+    assert [data["occupied_count"] for data in page_starts] == [0, 59]
+
+    # 占用检测与点击都使用校准后的有效行：第 1 页 +18，末页 +73。
+    assert inspect_occupancy.call_args_list[1].args[2] == [273, 428, 583, 738, 893]
+    assert scan_page.call_count == 2
+    assert scan_page.call_args_list[0].kwargs["start_row_index"] == 0
+    assert scan_page.call_args_list[0].args[3] == [218, 373, 528, 683, 838]
+    last_call = scan_page.call_args_list[1]
+    assert last_call.kwargs["start_row_index"] == 3
+    assert last_call.args[3] == [273, 428, 583, 738, 893]
+    assert last_call.kwargs["occupied_cells"] == page2_occupied
+
+
+def test_last_page_skip_rows_falls_back_to_command_distance(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """实测位移无效时回退指令距离，并记录回退原因；旧 trace 逻辑仍可工作。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(820, False), (360, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    measure_mock = MagicMock(
+        return_value=_scroll_measurement_stub(
+            valid=False, displacement=None, reason="low_confidence"
+        )
+    )
+    monkeypatch.setattr(engine, "_measure_scroll_displacement", measure_mock)
+
+    engine.execute(threading.Event())
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["measured_displacement"] is None
+    assert skip_event["scrolled_rows"] == 2
+    assert skip_event["skip_rows"] == 3
+    assert skip_event["start_row"] == 3
+    assert skip_event["calculation"] == "command_fallback"
+    assert skip_event["fallback"] is True
+    assert skip_event["fallback_reason"] == "low_confidence"
+    assert skip_event["measurement"]["valid"] is False
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 3
+
+
+def test_last_page_skip_rows_fallback_uses_raw_drag_when_extra_known(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """回退路径扣除末页额外滚动：总指令 668 = 原始 358 + 额外 310，按 358 估算。"""
+    setting = UserSetting(auto_page_flip=True)
+    setting.fix_grid_row_offset_after_page_flip = False
+    mock_user_setting_manager.get_user_setting.return_value = setting
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 355, 510, 665, 820]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    sink = _EventSink()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        debug_sink=sink,
+    )
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    scan_page = MagicMock()
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", MagicMock(return_value=False))
+
+    drag_calls = {"count": 0}
+
+    def _fake_progressive_drag(*_args, **_kwargs):
+        drag_calls["count"] += 1
+        if drag_calls["count"] == 1:
+            engine._last_scroll_extra_drag = 0
+            return 820, False
+        engine._last_scroll_extra_drag = 310
+        return 668, True
+
+    monkeypatch.setattr(engine, "_progressive_drag", _fake_progressive_drag)
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        engine,
+        "_measure_scroll_displacement",
+        MagicMock(
+            return_value=_scroll_measurement_stub(
+                valid=False, displacement=None, reason="low_confidence"
+            )
+        ),
+    )
+
+    engine.execute(threading.Event())
+
+    skip_event = next(
+        data for kind, data, _frame in sink.events if kind == "last_page_skip_rows"
+    )
+    assert skip_event["actual_drag"] == 668
+    assert skip_event["extra_drag"] == 310
+    assert skip_event["raw_drag"] == 358
+    assert skip_event["scrolled_rows"] == 3
+    assert skip_event["skip_rows"] == 2
+    assert skip_event["start_row"] == 2
+    assert skip_event["calculation"] == "command_fallback"
+    assert scan_page.call_args_list[-1].kwargs["start_row_index"] == 2
+
+
+def test_capture_settled_scroll_frame_waits_for_stability(
+    mock_scanner_context, mock_user_setting_manager, mock_profile
+):
+    """连续抓帧直到相邻两帧稳定，避免用回弹中的瞬时位置测量。"""
+    stable = np.full((100, 100, 3), 50, dtype=np.uint8)
+    moving_a = np.full((100, 100, 3), 110, dtype=np.uint8)
+    moving_b = np.full((100, 100, 3), 190, dtype=np.uint8)
+    frames = [moving_a, moving_b, stable, stable]
+
+    class _FrameSource:
+        def __init__(self):
+            self.index = 0
+
+        def get_client_size(self):
+            return 100, 100
+
+        def screenshot(self, relative_region=None):
+            frame = frames[min(self.index, len(frames) - 1)]
+            self.index += 1
+            return frame.copy()
+
+    class _RecordingWindowActions(MockWindowActions):
+        def __init__(self):
+            super().__init__()
+            self.wait_calls = 0
+
+        def wait(self, seconds: float) -> None:
+            self.wait_calls += 1
+
+    window_actions = _RecordingWindowActions()
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=_FrameSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+
+    settled = engine._capture_settled_scroll_frame()
+
+    assert settled is not None
+    assert settled.shape == stable.shape
+    assert np.array_equal(settled, stable)
+    # moving_a -> moving_b -> stable -> stable：稳定需要 3 次等待、4 次抓帧。
+    assert window_actions.wait_calls == 3

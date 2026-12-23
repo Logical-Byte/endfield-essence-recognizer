@@ -15,6 +15,10 @@
    （面板图标是深底白锁、高对比；卡片角标是亮底淡色描边、低对比），
    实测互相替代的匹配分数比噪声还低，因此必须使用从截图裁出的专用模板。
 
+末页触底时最后一行常被底部渐变压暗，角标下半部被遮住，普通灰度匹配会从
+0.9 左右掉到 0.3~0.4；此时用高通滤波后的颜色/灰度通道做低对比度回退
+（见 ``_LOW_CONTRAST_THRESHOLD``），避免把已经处理过的末行卡片当成未处理。
+
 因此本模块只做检测（返回分数），阈值判断与日志由调用方决定。
 """
 
@@ -88,6 +92,18 @@ _SEARCH_HEIGHT = 41
 #: 两侧信号都远高于 0.45，阈值从 0.45 扫到 0.70 结果不变。
 _HIGH_THRESHOLD = 0.45
 
+#: 低对比度回退阈值：普通灰度匹配低于 ``_HIGH_THRESHOLD`` 时，用高通滤波后
+#: 的模板再匹配一次。末页触底时最后一行常被底部渐变压暗、角标下半部被遮住，
+#: 普通匹配会从 0.9 左右掉到 0.33~0.42；高通滤波去掉缓慢变化的背景后，
+#: 弃用角标在饱和度/红通道上、锁定角标在灰度/红通道上可回到 0.7 以上，
+#: 而无角标格最高约 0.39。取 0.50 留出余量；只在普通匹配不足时才启用，
+#: 避免改变正常行的既有分数与阈值标定。
+_LOW_CONTRAST_THRESHOLD = 0.50
+
+#: 低对比度回退的高通滤波 Gaussian sigma（像素）。20x20 角标在 sigma=2 时
+#: 仍保留轮廓，2px 以上的缓慢渐变与阴影被抑制。
+_HIGH_PASS_SIGMA = 2.0
+
 #: 越界格（翻页后顶部被裁切的半张卡片）的分数，即"无法判断"。
 _UNDETERMINED_SCORE = -1.0
 
@@ -116,12 +132,39 @@ def marker_search_window(center: Point) -> tuple[int, int, int, int]:
     return x0, y0, x0 + _SEARCH_WIDTH, y0 + _SEARCH_HEIGHT
 
 
+def _high_pass(channel: MatLike, sigma: float = _HIGH_PASS_SIGMA) -> MatLike:
+    """对单通道图做高通滤波（原图 − 高斯低通），压低缓慢变化的背景。"""
+    data = channel.astype(np.float32)
+    return data - cv2.GaussianBlur(data, (0, 0), sigma)
+
+
+def _build_low_contrast_templates(
+    label: SkipMarkerLabel,
+    color_template: MatLike,
+) -> dict[str, MatLike]:
+    """为低对比度回退预计算各颜色通道的高通模板。
+
+    弃用角标是粉红色，用灰度、红通道与饱和度三种高通结果的最高分；
+    锁定角标是浅灰描边，饱和度没有区分度，只用灰度与红通道。
+    """
+    bgr = color_template[:, :, :3]
+    channels = {
+        "gray": _high_pass(to_gray_image(bgr)),
+        "red": _high_pass(bgr[:, :, 2]),
+    }
+    if label is SkipMarkerLabel.DEPRECATED:
+        saturation = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[:, :, 1]
+        channels["saturation"] = _high_pass(saturation)
+    return channels
+
+
 class SkipMarkerDetector:
     """检测未点开卡片上的"已操作"标记（锁定 / 弃用）。"""
 
     def __init__(self, name: str = "SkipMarkerDetector") -> None:
         self.name = name
         self._templates: list[tuple[SkipMarkerLabel, MatLike]] = []
+        self._low_contrast_templates: dict[SkipMarkerLabel, dict[str, MatLike]] = {}
 
     def __str__(self) -> str:
         return f"[{self.name}]"
@@ -139,6 +182,7 @@ class SkipMarkerDetector:
             / "templates/screenshot"
         )
         loaded: list[tuple[SkipMarkerLabel, MatLike]] = []
+        low_contrast: dict[SkipMarkerLabel, dict[str, MatLike]] = {}
         for filename, label in _MARKER_TEMPLATES:
             try:
                 with importlib.resources.as_file(templates_dir / filename) as path:
@@ -146,7 +190,20 @@ class SkipMarkerDetector:
                 loaded.append((label, image))
             except Exception as e:
                 logger.error(f"{self} 加载标记模板失败 {filename}: {e}")
+                continue
+            # 低对比度回退需要颜色信息；加载失败只关闭该模板的回退，
+            # 不影响已经可用的普通灰度匹配。
+            try:
+                with importlib.resources.as_file(templates_dir / filename) as path:
+                    color_image = load_image(path, cv2.IMREAD_COLOR)
+                low_contrast[label] = _build_low_contrast_templates(label, color_image)
+            except Exception as e:
+                logger.warning(
+                    f"{self} 加载低对比度回退模板失败 {filename}: {e}；"
+                    "该类型仍使用普通灰度匹配"
+                )
         self._templates = loaded
+        self._low_contrast_templates = low_contrast
 
     @property
     def loaded(self) -> bool:
@@ -192,12 +249,14 @@ class SkipMarkerDetector:
 
         Returns:
             没有任何模板可比（未加载或搜索窗越界）时返回 ``(None, _UNDETERMINED_SCORE)``。
+            普通灰度匹配不足时，可能返回高通滤波回退得到的标签与分数。
         """
         x0, y0, x1, y1 = marker_search_window(center)
         # 负索引会从图像末尾反向切片，取到无关像素；必须显式拒绝越界窗口
         if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
             return None, _UNDETERMINED_SCORE
         patch = frame[y0:y1, x0:x1]
+        gray_patch = to_gray_image(patch)
 
         best_label: SkipMarkerLabel | None = None
         best_score = _UNDETERMINED_SCORE
@@ -208,13 +267,69 @@ class SkipMarkerDetector:
             if patch.shape[0] < template_height or patch.shape[1] < template_width:
                 continue
             # matchTemplate 要求图像与模板 dtype 一致：模板为 uint8 灰度，这里统一。
-            result = cv2.matchTemplate(
-                to_gray_image(patch), template, cv2.TM_CCOEFF_NORMED
-            )
+            result = cv2.matchTemplate(gray_patch, template, cv2.TM_CCOEFF_NORMED)
             score = float(result.max())
             if score > best_score:
                 best_score = score
                 best_label = template_label
+        if best_score >= _HIGH_THRESHOLD:
+            return best_label, best_score
+
+        # 末页最后一行会被底部渐变压暗/遮住下半角标；普通匹配失手时，
+        # 用高通滤波后的颜色/灰度通道再判一次。无角标格仍低于阈值。
+        fallback_label, fallback_score = self._score_low_contrast(
+            patch, gray_patch, label
+        )
+        if fallback_score >= _LOW_CONTRAST_THRESHOLD:
+            return fallback_label, fallback_score
+        return best_label, best_score
+
+    def _score_low_contrast(
+        self,
+        patch: MatLike,
+        gray_patch: MatLike,
+        label: SkipMarkerLabel | None,
+    ) -> tuple[SkipMarkerLabel | None, float]:
+        """在普通匹配失败时，用高通滤波后的通道分数做低对比度回退。"""
+        if not self._low_contrast_templates:
+            return None, _UNDETERMINED_SCORE
+
+        hp_gray = _high_pass(gray_patch)
+        if patch.ndim == 3 and patch.shape[2] >= 3:
+            bgr = patch[:, :, :3]
+            hp_red: MatLike | None = _high_pass(bgr[:, :, 2])
+            hp_saturation: MatLike | None = _high_pass(
+                cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[:, :, 1]
+            )
+        else:
+            hp_red = hp_gray
+            hp_saturation = None
+        patch_channels: dict[str, MatLike] = {
+            "gray": hp_gray,
+            "red": hp_red,
+        }
+        if hp_saturation is not None:
+            patch_channels["saturation"] = hp_saturation
+
+        best_label: SkipMarkerLabel | None = None
+        best_score = _UNDETERMINED_SCORE
+        for template_label, channels in self._low_contrast_templates.items():
+            if label is not None and template_label is not label:
+                continue
+            for channel_name, template in channels.items():
+                channel = patch_channels.get(channel_name)
+                if channel is None:
+                    continue
+                if (
+                    channel.shape[0] < template.shape[0]
+                    or channel.shape[1] < template.shape[1]
+                ):
+                    continue
+                result = cv2.matchTemplate(channel, template, cv2.TM_CCOEFF_NORMED)
+                score = float(result.max())
+                if score > best_score:
+                    best_score = score
+                    best_label = template_label
         return best_label, best_score
 
     def find_marked_cells(

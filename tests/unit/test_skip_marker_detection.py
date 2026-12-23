@@ -53,6 +53,7 @@ from endfield_essence_recognizer.core.recognition.tasks import (
 from endfield_essence_recognizer.core.recognition.tasks.skip_marker import (
     _HIGH_THRESHOLD,
     _LOCATE_THRESHOLD,
+    _LOW_CONTRAST_THRESHOLD,
     _MARKER_TOP_LEFT_DX,
     _MARKER_TOP_LEFT_DY,
     _SEARCH_HEIGHT,
@@ -405,6 +406,55 @@ def _lock_template() -> np.ndarray:
 
 def _delete_template() -> np.ndarray:
     return _template_array(DELETE_TEMPLATE)
+
+
+def _load_color(path: Path) -> np.ndarray:
+    """读取彩色图（低对比度回退需要颜色通道，不能用灰度夹具代替）。"""
+    image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"无法解码图像: {path}")
+    return image
+
+
+def _color_template_array(relative: Path) -> np.ndarray:
+    template = _load_color(_production_template_path(relative))
+    assert template.shape == (20, 20, 3), f"模板尺寸异常: {template.shape}"
+    return template
+
+
+def _low_contrast_window_patch(
+    template: np.ndarray | None,
+    *,
+    cover_from: int = 10,
+) -> np.ndarray:
+    """构造底部被渐变遮住一部分的 43x41 搜索窗。
+
+    末页触底时最后一行常被底部黑色渐变盖住角标下半部，普通灰度匹配会失败；
+    这里模拟同样的情况：角标照常贴在搜索窗内，从角标第 ``cover_from`` 行起
+    用暗色渐变覆盖，并用卡片底色与轻微预暗模拟底栏。
+    """
+    patch = np.full((_SEARCH_HEIGHT, _SEARCH_WIDTH, 3), (230, 240, 245), dtype=np.uint8)
+    for row in range(patch.shape[0]):
+        patch[row] = np.clip(
+            patch[row].astype(np.float32) * (1.0 - 0.15 * row / 40.0),
+            0,
+            255,
+        ).astype(np.uint8)
+    if template is None:
+        return patch
+    left = _MARKER_TOP_LEFT_DX - _SEARCH_OFFSET_X
+    top = _MARKER_TOP_LEFT_DY - _SEARCH_OFFSET_Y
+    patch[top : top + 20, left : left + 20] = template
+    cover_start = top + cover_from
+    cover_color = np.array((30, 35, 40), dtype=np.float32)
+    for row in range(cover_start, patch.shape[0]):
+        alpha = min(1.0, (row - cover_start + 1) / 8.0)
+        patch[row] = np.clip(
+            patch[row].astype(np.float32) * (1.0 - alpha) + cover_color * alpha,
+            0,
+            255,
+        ).astype(np.uint8)
+    return patch
 
 
 class TestSkipMarkerDetector:
@@ -789,6 +839,165 @@ def test_debug_scan_reports_actual_markers_and_grid_offset(
     }
     assert first["inferred_center"] == {"x": 90, "y": 93 + 50}
     assert first["score"] >= _LOCATE_THRESHOLD
+
+
+def test_debug_scan_with_grid_row_offset_rechecks_shifted_page(
+    detector: SkipMarkerDetector,
+) -> None:
+    """传入本页校准偏移后，搜索窗与实测角标都应改用有效网格（配置坐标 + 偏移）。"""
+    from endfield_essence_recognizer.core.scanner.engine import detect_skipped_cells
+    from endfield_essence_recognizer.schemas.user_setting import UserSetting
+
+    profile = SimpleNamespace(
+        RESOLUTION=(600, 400),
+        essence_icon_x_list=[90, 246, 402],
+        essence_icon_y_list=[93, 248],
+    )
+    page = _synthetic_page(
+        profile,
+        {(0, 0), (1, 2)},
+        _delete_template(),
+        marker_offset_x=_MARKER_TOP_LEFT_DX,
+        marker_offset_y=_MARKER_TOP_LEFT_DY,
+        marker_shift_y=50,
+        card_shift_y=50,
+    )
+    page[5:25, 22:42] = _delete_template()
+
+    class _FrameSource:
+        def screenshot(self):
+            return page
+
+    events: list[tuple[str, dict[str, object], object | None]] = []
+    skipped = detect_skipped_cells(
+        _FrameSource(),
+        SimpleNamespace(skip_marker_detector=detector),
+        profile,
+        UserSetting(
+            skip_locked_essence=True,
+            skip_deprecated_essence=True,
+        ),
+        debug_emit=lambda kind, data, frame: events.append((kind, data, frame)),
+        page=1,
+        reason="page_start",
+        grid_row_offset=50,
+    )
+
+    assert skipped == {
+        (0, 0): SkipMarkerLabel.DEPRECATED,
+        (1, 2): SkipMarkerLabel.DEPRECATED,
+    }
+    assert len(events) == 1
+    _kind, data, _frame = events[0]
+    assert data["grid_row_offset"] == 50
+    # 相对有效网格的残余偏移应为 0，说明校准后搜索窗与实测角标已对齐。
+    assert data["marker_grid_offset"] == {
+        "x": 0,
+        "y": 0,
+        "samples": 2,
+        "x_min": 0,
+        "x_max": 0,
+        "y_min": 0,
+        "y_max": 0,
+    }
+    cells = data["cells"]
+    hit = next(cell for cell in cells if (cell["row"], cell["col"]) == (0, 0))
+    assert hit["center"] == {"x": 90, "y": 93 + 50}
+    assert hit["window"] == {
+        "x0": 90 + _SEARCH_OFFSET_X,
+        "y0": 93 + 50 + _SEARCH_OFFSET_Y,
+        "x1": 90 + _SEARCH_OFFSET_X + _SEARCH_WIDTH,
+        "y1": 93 + 50 + _SEARCH_OFFSET_Y + _SEARCH_HEIGHT,
+    }
+    markers = data["actual_markers"]
+    assert len(markers) == 3
+    outside, first, second = markers
+    assert (outside["row"], outside["col"]) == (None, None)
+    assert (first["row"], first["col"], first["offset"]) == (
+        0,
+        0,
+        {"x": 0, "y": 0},
+    )
+    assert (second["row"], second["col"], second["offset"]) == (
+        1,
+        2,
+        {"x": 0, "y": 0},
+    )
+
+
+class TestLowContrastFallback:
+    """末页最后一行：角标被底部渐变压暗/遮住下半部时仍应识别。"""
+
+    ICON_X = [120, 320]
+    ICON_Y = [100, 300]
+
+    @staticmethod
+    def _page(markers: dict[tuple[int, int], np.ndarray]) -> np.ndarray:
+        page = np.full((460, 520, 3), 30, dtype=np.uint8)
+        for row, icon_y in enumerate(TestLowContrastFallback.ICON_Y):
+            for col, icon_x in enumerate(TestLowContrastFallback.ICON_X):
+                x0 = icon_x + _SEARCH_OFFSET_X
+                y0 = icon_y + _SEARCH_OFFSET_Y
+                page[y0 : y0 + _SEARCH_HEIGHT, x0 : x0 + _SEARCH_WIDTH] = (
+                    _low_contrast_window_patch(markers.get((row, col)))
+                )
+        return page
+
+    def test_detects_occluded_locked_and_deprecated_markers(
+        self, detector: SkipMarkerDetector
+    ) -> None:
+        """普通匹配低于主阈值时，高通回退仍应识别两种角标，且类型不混淆。"""
+        locked = _color_template_array(LOCK_TEMPLATE)
+        deprecated = _color_template_array(DELETE_TEMPLATE)
+        markers = {
+            (0, 0): deprecated,
+            (0, 1): locked,
+            (1, 0): deprecated,
+            (1, 1): locked,
+        }
+        page = self._page(markers)
+
+        # 先确认构造确实让普通灰度匹配失手，否则测试没有覆盖回退路径。
+        for (row, col), template in markers.items():
+            x0 = self.ICON_X[col] + _SEARCH_OFFSET_X
+            y0 = self.ICON_Y[row] + _SEARCH_OFFSET_Y
+            patch = page[y0 : y0 + _SEARCH_HEIGHT, x0 : x0 + _SEARCH_WIDTH]
+            raw_score = float(
+                cv2.matchTemplate(
+                    cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY),
+                    _template_array(
+                        DELETE_TEMPLATE if template is deprecated else LOCK_TEMPLATE
+                    ),
+                    cv2.TM_CCOEFF_NORMED,
+                ).max()
+            )
+            assert raw_score < _HIGH_THRESHOLD, (
+                f"({row},{col}) 普通匹配分数 {raw_score:.3f} 未低于主阈值，"
+                "未覆盖低对比度回退"
+            )
+
+        detected = detector.find_marked_cells(page, self.ICON_X, self.ICON_Y)
+        assert detected == {
+            (0, 0): SkipMarkerLabel.DEPRECATED,
+            (0, 1): SkipMarkerLabel.LOCKED,
+            (1, 0): SkipMarkerLabel.DEPRECATED,
+            (1, 1): SkipMarkerLabel.LOCKED,
+        }
+        for row, col in markers:
+            _label, score = detector.score_cell_by_label(
+                page,
+                Point(self.ICON_X[col], self.ICON_Y[row]),
+                detected[(row, col)],
+            )
+            assert score >= _LOW_CONTRAST_THRESHOLD
+
+    def test_clean_dimmed_card_does_not_false_positive(
+        self, detector: SkipMarkerDetector
+    ) -> None:
+        """没有角标、只有卡片底色和渐变的格子不能触发低对比度回退。"""
+        page = self._page({})
+
+        assert detector.find_marked_cells(page, self.ICON_X, self.ICON_Y) == {}
 
 
 # ---------------------------------------------------------------------------

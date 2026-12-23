@@ -65,6 +65,7 @@
     nextBtn: $("nextBtn"),
     toggleOverlay: $("toggleOverlay"),
     layerGrid: $("layerGrid"),
+    layerOccupancy: $("layerOccupancy"),
     layerMarker: $("layerMarker"),
     layerRecognition: $("layerRecognition"),
     layerLevel: $("layerLevel"),
@@ -74,6 +75,7 @@
     eventCount: $("eventCount"),
     eventList: $("eventList"),
     eventTitle: $("eventTitle"),
+    gridDiagnostic: $("gridDiagnostic"),
     markerDiagnostic: $("markerDiagnostic"),
     stageWrap: $("stageWrap"),
     stage: $("stage"),
@@ -92,6 +94,7 @@
     showOverlay: true,
     layers: {
       grid: true,
+      occupancy: true,
       marker: true,
       recognition: true,
       level: true,
@@ -273,7 +276,7 @@
     );
   }
 
-  function cellGeometry(layout, row, col) {
+  function cellGeometry(layout, row, col, yOffset = 0) {
     const xs = Array.isArray(layout?.essence_icon_x_list)
       ? layout.essence_icon_x_list
       : [];
@@ -284,7 +287,7 @@
       return null;
     }
     const x = xs[col];
-    const y = ys[row];
+    const y = ys[row] + yOffset;
     if (typeof x !== "number" || typeof y !== "number") return null;
     const colStep =
       xs.length > 1
@@ -533,6 +536,51 @@
     return latest;
   }
 
+  function getLatestGridCalibration(page, uptoSeq) {
+    if (page === null || page === undefined) return null;
+    let latest = null;
+    for (const event of state.events) {
+      if (event.seq > uptoSeq) break;
+      if (event.page !== page) continue;
+      if (event.kind === "grid_calibration") latest = event;
+    }
+    return latest;
+  }
+
+  function getLatestPageOccupancy(page, uptoSeq) {
+    if (page === null || page === undefined) return null;
+    let latest = null;
+    for (const event of state.events) {
+      if (event.seq > uptoSeq) break;
+      if (event.page !== page) continue;
+      if (event.kind === "page_occupancy") latest = event;
+    }
+    return latest;
+  }
+
+  // 当前事件对应的有效网格 Y 偏移：取该页最近一次校准/带偏移事件。
+  // 旧 trace 没有这些字段时返回 0，保持按配置网格绘制。
+  function getGridOffset(page, uptoSeq) {
+    if (page === null || page === undefined) return 0;
+    let offset = 0;
+    for (const event of state.events) {
+      if (event.seq > uptoSeq) break;
+      if (event.page !== page) continue;
+      const value = event.data?.grid_row_offset;
+      if (
+        typeof value === "number" &&
+        (event.kind === "grid_calibration" ||
+          event.kind === "page_start" ||
+          event.kind === "skip_marker_scan" ||
+          event.kind === "skip_markers_recheck" ||
+          event.kind === "last_page_skip_rows")
+      ) {
+        offset = value;
+      }
+    }
+    return offset;
+  }
+
   function findPreviousKind(kind, beforeIndex) {
     for (let i = beforeIndex - 1; i >= 0; i--) {
       if (state.events[i].kind === kind) return state.events[i];
@@ -557,6 +605,23 @@
         return `扫描结束（${data.status ?? "unknown"}）`;
       case "page_start":
         return `第 ${page} 页开始`;
+      case "grid_calibration": {
+        const offset = Number(data.offset) || 0;
+        if (data.enabled === false) {
+          return `第 ${page} 页 网格校准：已关闭`;
+        }
+        if (data.source === "config_fallback") {
+          return `第 ${page} 页 网格校准失败：回退配置网格`;
+        }
+        if (data.source === "measured_shift") {
+          return `第 ${page} 页 网格校准（实测锚定）：Y ${fmtSigned(offset)}px`;
+        }
+        return `第 ${page} 页 网格校准：Y ${fmtSigned(offset)}px`;
+      }
+      case "page_occupancy":
+        return `第 ${page} 页 卡片占用${
+          data.end_of_list ? "（末尾空位）" : ""
+        }`;
       case "skip_marker_scan": {
         const misaligned = isMarkerOffsetMisaligned(
           data.marker_grid_offset
@@ -579,10 +644,21 @@
         return `第 ${page} 页 ${cell} 状态不确定`;
       case "scroll_start":
         return `第 ${page} 页 翻页开始`;
-      case "scroll_after":
-        return `第 ${data.from_page ?? "?"} → ${page} 页 翻页后画面`;
+      case "scroll_after": {
+        const measured = data.measured_displacement;
+        const tail = data.tail_measurement;
+        const measuredText =
+          typeof measured === "number"
+            ? `实测 ${measured}px`
+            : tail?.valid === true && typeof tail.displacement === "number"
+              ? `额外段实测 ${tail.displacement}px`
+              : "";
+        return `第 ${data.from_page ?? "?"} → ${page} 页 翻页后画面${
+          measuredText ? `（${measuredText}）` : ""
+        }`;
+      }
       case "scroll_end":
-        return `翻页结束：${data.final_distance ?? "?"}px`;
+        return `翻页结束：指令 ${data.final_distance ?? "?"}px`;
       case "scroll_extra_row":
         return `滚动到底（额外滚动前 ${data.extra_drag ?? "?"}px）`;
       case "row_alignment": {
@@ -599,8 +675,19 @@
         }`;
       case "overscroll_correction":
         return `过冲修正：${data.adjust_distance ?? "?"}px`;
-      case "last_page_skip_rows":
-        return `末页跳过前 ${data.skip_rows ?? 0} 行`;
+      case "last_page_skip_rows": {
+        const measured =
+          data.calculation === "measured_tail"
+            ? `额外段补测 ${data.measured_displacement ?? "?"}px${
+                data.measurement_conflict
+                  ? `（整帧 ${data.measurement?.displacement ?? "?"}px 冲突）`
+                  : ""
+              }`
+            : typeof data.measured_displacement === "number"
+              ? `实测 ${data.measured_displacement}px`
+              : "回退指令距离";
+        return `末页跳过前 ${data.skip_rows ?? 0} 行（${measured}）`;
+      }
       case "skip_markers_recheck":
         return "过冲后重检跳过标记";
       default:
@@ -628,6 +715,32 @@
       bits.push(`跳过 ${skipped} 格`);
       if (event.data?.is_last_page) bits.push("末页");
       if (event.data?.single_page) bits.push("单页");
+      if (event.data?.end_of_list) bits.push("末尾空位");
+      if (typeof event.data?.grid_row_offset === "number") {
+        bits.push(`网格 Y ${fmtSigned(event.data.grid_row_offset)}px`);
+      }
+    }
+    if (event.kind === "page_occupancy") {
+      const total = Array.isArray(event.data?.cells)
+        ? event.data.cells.length
+        : 0;
+      bits.push(
+        `占用 ${event.data?.occupied_count ?? 0}/${total} 格${
+          event.data?.available === false ? "（回退全点）" : ""
+        }`
+      );
+      if (event.data?.end_of_list) bits.push("末尾空位");
+    }
+    if (event.kind === "grid_calibration") {
+      const raw = event.data?.raw_offset;
+      if (typeof raw === "number") bits.push(`原始偏移 ${fmtSigned(raw)}px`);
+      if (typeof event.data?.expected_offset === "number") {
+        bits.push(`实测锚点 ${fmtSigned(event.data.expected_offset)}px`);
+      }
+      if (typeof event.data?.raw_aligned_offset === "number") {
+        bits.push(`同相位对齐 ${fmtSigned(event.data.raw_aligned_offset)}px`);
+      }
+      if (event.data?.reason) bits.push(event.data.reason);
     }
     if (
       event.kind === "gap_detection" &&
@@ -645,12 +758,42 @@
       bits.push(`命中 ${event.data?.marked_count ?? 0}/${total} 格`);
       if (Array.isArray(event.data?.actual_markers)) {
         bits.push(`实测 ${event.data.actual_markers.length} 个`);
+        if (typeof event.data?.grid_row_offset === "number") {
+          bits.push(`有效网格 Y ${fmtSigned(event.data.grid_row_offset)}px`);
+        }
         const offset = event.data?.marker_grid_offset;
-        if (offset) bits.push(`y 偏移 ${fmtSigned(offset.y)}px`);
+        if (offset) bits.push(`残余偏移 y ${fmtSigned(offset.y)}px`);
       }
     }
     if (event.kind === "scroll_extra_row") {
       bits.push(`原始拖动 ${event.data?.raw_distance ?? "?"}px`);
+    }
+    if (event.kind === "scroll_after") {
+      if (typeof event.data?.measured_displacement === "number") {
+        bits.push(`实测位移 ${event.data.measured_displacement}px`);
+      }
+      if (
+        event.data?.tail_measurement?.valid === true &&
+        typeof event.data.tail_measurement.displacement === "number"
+      ) {
+        bits.push(`额外段实测 ${event.data.tail_measurement.displacement}px`);
+      }
+    }
+    if (event.kind === "last_page_skip_rows") {
+      if (event.data?.calculation === "measured_tail") {
+        bits.push(`额外段补测 ${event.data?.measured_displacement ?? "?"}px`);
+        if (event.data?.measurement_conflict) {
+          bits.push(
+            `整帧实测 ${event.data?.measurement?.displacement ?? "?"}px 行数冲突`
+          );
+        }
+      } else if (event.data?.fallback) {
+        bits.push(
+          `回退指令距离${event.data?.fallback_reason ? `（${event.data.fallback_reason}）` : ""}`
+        );
+      } else {
+        bits.push(`实测 ${event.data?.measured_displacement ?? "?"}px`);
+      }
     }
     const stale = staleInfoForEvent(event);
     if (stale) bits.push(`与事件 #${stale.previous.seq} 指纹相同`);
@@ -661,13 +804,15 @@
     if (CELL_KINDS.has(event.kind)) return "cell";
     if (SCROLL_KINDS.has(event.kind)) return "scroll";
     if (event.kind === "skip_marker_scan") return "marker";
+    if (event.kind === "page_occupancy") return "page";
     if (event.kind === "scan_end" && event.data?.status === "error") {
       return "error";
     }
     if (
       event.kind === "scan_start" ||
       event.kind === "scan_end" ||
-      event.kind === "page_start"
+      event.kind === "page_start" ||
+      event.kind === "grid_calibration"
     ) {
       return "page";
     }
@@ -844,19 +989,58 @@
       ? scan.data.actual_markers
       : null;
     if (actual === null) return;
+    const hasGridOffset = typeof scan.data?.grid_row_offset === "number";
+    const gridLabel = hasGridOffset ? "有效网格" : "配置网格";
+    const gridOffset = hasGridOffset ? scan.data.grid_row_offset : 0;
     const offset = scan.data?.marker_grid_offset;
     if (!offset) {
-      element.textContent = `实测角标 ${actual.length} 个 · 未能映射到配置网格`;
+      element.textContent = `实测角标 ${actual.length} 个 · 未能映射到${gridLabel}`;
       element.hidden = false;
       return;
     }
     const misaligned = isMarkerOffsetMisaligned(offset);
+    const gridPart = hasGridOffset
+      ? ` · ${gridLabel} Y ${fmtSigned(gridOffset)}px`
+      : "";
     element.textContent =
-      `实测角标 ${actual.length} 个 · 网格偏移 x=${fmtSigned(
+      `实测角标 ${actual.length} 个${gridPart} · 残余偏移 x=${fmtSigned(
         offset.x
       )}px, y=${fmtSigned(offset.y)}px（${offset.samples} 个样本）` +
-      (misaligned ? " · 配置搜索窗与实测角标错位" : " · 对齐正常");
+      (misaligned ? ` · ${gridLabel}搜索窗与实测角标错位` : " · 对齐正常");
     element.className = `diagnostic-line ${misaligned ? "warning" : "ok"}`;
+    element.hidden = false;
+  }
+
+  function updateGridDiagnostic(selected, frameEvent) {
+    const element = dom.gridDiagnostic;
+    if (!element) return;
+    element.hidden = true;
+    element.textContent = "";
+    element.className = "diagnostic-line";
+    if (!selected) return;
+    const page = selected.page ?? frameEvent?.page ?? null;
+    if (page === null || page === undefined) return;
+    const calibration = getLatestGridCalibration(page, selected.seq);
+    if (!calibration) return;
+    const data = calibration.data || {};
+    const offset = Number(data.offset) || 0;
+    if (data.enabled === false) {
+      element.textContent = "有效网格：网格校准已关闭，按配置网格执行";
+      element.className = "diagnostic-line";
+    } else if (data.source === "config_fallback") {
+      element.textContent = `有效网格：暗带校准失败（${data.reason ?? "unknown"}），按配置网格执行`;
+      element.className = "diagnostic-line warning";
+    } else if (data.source === "measured_shift") {
+      element.textContent =
+        `有效网格：Y 偏移 ${fmtSigned(offset)}px` +
+        `（末页实测净位移锚定，触发 ${data.trigger ?? "page_start"}）`;
+      element.className = "diagnostic-line ok";
+    } else {
+      element.textContent =
+        `有效网格：Y 偏移 ${fmtSigned(offset)}px` +
+        `（暗带校准，触发 ${data.trigger ?? "page_start"}）`;
+      element.className = "diagnostic-line ok";
+    }
     element.hidden = false;
   }
 
@@ -873,6 +1057,7 @@
       dom.details.innerHTML = "";
       state.currentFrameIndex = -1;
       state.currentFrameSrc = "";
+      updateGridDiagnostic(null, null);
       updateMarkerDiagnostic(null, null);
       return;
     }
@@ -897,11 +1082,13 @@
       dom.noFrame.textContent = "这个事件没有可显示的画面";
       dom.overlay.innerHTML = "";
       state.currentFrameSrc = "";
+      updateGridDiagnostic(event, null);
       updateMarkerDiagnostic(event, null);
       return;
     }
 
     const frameEvent = state.events[frameIndex];
+    updateGridDiagnostic(event, frameEvent);
     updateMarkerDiagnostic(event, frameEvent);
     const src = `/${frameEvent.frame}`;
     dom.stage.hidden = false;
@@ -996,20 +1183,30 @@
     const actual = Array.isArray(data.actual_markers)
       ? data.actual_markers
       : null;
+    const hasGridOffset = typeof data.grid_row_offset === "number";
+    const gridLabel = hasGridOffset ? "有效网格" : "配置网格";
+    const gridOffset = hasGridOffset ? data.grid_row_offset : 0;
     if (!actual) {
       return '<div class="muted">本 trace 未记录实测角标（旧版本采集）；无法校验配置网格与画面是否对齐。</div>';
     }
     const offset = data.marker_grid_offset;
     const mappedCount = actual.filter(isMarkerMapped).length;
     let html = "";
+    if (hasGridOffset) {
+      html += kvRow(
+        "有效网格 Y 偏移",
+        `${escapeHtml(fmtSigned(gridOffset))}px <span class="muted">（暗带校准；实测角标按平移后的行坐标映射）</span>`,
+        "grid_row_offset"
+      );
+    }
     html += kvRow(
       "实测角标",
-      `${actual.length} 个（可映射到配置网格 ${mappedCount} 个）`,
+      `${actual.length} 个（可映射到${gridLabel} ${mappedCount} 个）`,
       "actual_marker_count / actual_markers"
     );
     if (offset) {
       html += kvRow(
-        "网格偏移",
+        `${gridLabel}残余偏移`,
         `x=${escapeHtml(fmtSigned(offset.x))}px，y=${escapeHtml(
           fmtSigned(offset.y)
         )}px` +
@@ -1022,20 +1219,20 @@
       );
       if (isMarkerOffsetMisaligned(offset)) {
         html +=
-          '<div class="warn-box"><b>配置网格与实测角标错位</b><br>搜索窗按配置网格绘制，会整体偏离真实角标；本次 `cells` 的命中/漏检结果可能是错位造成的，请以实测角标和画面为准。</div>';
+          `<div class="warn-box"><b>${gridLabel}与实测角标错位</b><br>搜索窗按${gridLabel}绘制，仍会偏离真实角标；本次 \`cells\` 的命中/漏检结果可能是错位造成的，请以实测角标和画面为准。</div>`;
       } else {
         html +=
-          '<div class="muted" style="margin:6px 0">实测角标与配置网格基本对齐。</div>';
+          `<div class="muted" style="margin:6px 0">实测角标与${gridLabel}基本对齐。</div>`;
       }
     } else {
       html += kvRow(
-        "网格偏移",
-        '<span class="muted">未找到可映射到配置网格的实测角标</span>',
+        `${gridLabel}残余偏移`,
+        `<span class="muted">未找到可映射到${gridLabel}的实测角标</span>`,
         "marker_grid_offset"
       );
     }
     html +=
-      '<div class="muted" style="margin:6px 0">偏移按“实测卡片中心 − 配置网格中心”计算：y&gt;0 表示实测更靠下，x&gt;0 表示更靠右。实测角标由整帧模板匹配定位，仅用于调试对照，不参与正式跳过判定；网格外角标（如顶部残留行）只叠加显示，不参与偏移统计。</div>';
+      `<div class="muted" style="margin:6px 0">偏移按“实测卡片中心 − ${gridLabel}中心”计算：y&gt;0 表示实测更靠下，x&gt;0 表示更靠右。实测角标由整帧模板匹配定位，仅用于调试对照，不参与正式跳过判定；网格外角标（如顶部残留行）只叠加显示，不参与偏移统计。</div>`;
     html += `<details class="nested-details"><summary>实测角标明细（${actual.length} 个）</summary>${actualMarkersTable(
       actual
     )}</details>`;
@@ -1081,6 +1278,69 @@
       if (!recognition && !decision && kind !== "cell_click") {
         html += '<div class="muted">没有可解析的识别/判定记录。</div>';
       }
+    } else if (kind === "page_occupancy") {
+      html += sectionTitle("卡片占用检测");
+      html += kvText("页号", event.page, "page");
+      html += kvText("触发", data.trigger, "trigger");
+      html += kvRow("是否可用", yesNo(data.available), "available");
+      html += kvRow("检测到末尾空位", yesNo(data.end_of_list), "end_of_list");
+      html += kvText("占用格数", data.occupied_count, "occupied_count");
+      html += kvText("实际内容行数", data.content_rows, "content_rows");
+      html += kvRow(
+        "首个高置信空位",
+        fmtFirstEmpty(data.first_empty),
+        "first_empty"
+      );
+      html += kvText("结果原因", data.reason, "reason");
+      html += kvText("采集时有效网格 Y 偏移", data.grid_row_offset, "grid_row_offset");
+      if (Array.isArray(data.warnings) && data.warnings.length) {
+        html += `<div class="warn-box">${data.warnings
+          .map((warning) => escapeHtml(warning))
+          .join("<br>")}</div>`;
+      }
+      const cells = Array.isArray(data.cells) ? data.cells : [];
+      html +=
+        '<div class="muted" style="margin:6px 0">占用按每个有效网格中心的小 patch 亮度判定；某行第一个高置信空位之后视为末尾空位。低置信/异常时回退为全部格子，避免漏卡。</div>';
+      html += `<details class="nested-details" open><summary>全部 ${cells.length} 格占用明细</summary>${occupancyCellsTable(
+        cells
+      )}</details>`;
+    } else if (kind === "grid_calibration") {
+      html += sectionTitle("网格 Y 校准");
+      html += kvText("页号", event.page, "page");
+      html += kvText("触发", data.trigger, "trigger");
+      html += kvRow("是否启用", yesNo(data.enabled), "enabled");
+      html += kvText("行高", data.row_height, "row_height");
+      html += kvRow(
+        "采用的有效 Y 偏移",
+        `${escapeHtml(fmtSigned(data.offset ?? 0))}px`,
+        "offset"
+      );
+      html += kvRow(
+        "暗带原始偏移",
+        typeof data.raw_offset === "number"
+          ? `${escapeHtml(fmtSigned(data.raw_offset))}px`
+          : "—",
+        "raw_offset"
+      );
+      if (typeof data.expected_offset === "number") {
+        html += kvRow(
+          "实测锚点偏移",
+          `${escapeHtml(fmtSigned(data.expected_offset))}px`,
+          "expected_offset"
+        );
+      }
+      if (typeof data.raw_aligned_offset === "number") {
+        html += kvRow(
+          "暗带同相位对齐",
+          `${escapeHtml(fmtSigned(data.raw_aligned_offset))}px`,
+          "raw_aligned_offset"
+        );
+      }
+      html += kvText("来源", data.source, "source");
+      html += kvText("结果", data.reason, "reason");
+      html += kvText("暗带判定上限", data.max_offset, "max_offset");
+      html +=
+        '<div class="muted" style="margin:6px 0">有效网格 = 配置网格 + 采用偏移；偏移应用于点击、角标搜索窗与实测角标映射。无实测锚点时，暗带检测失败或原始偏移超过 ±50% 行高会回退配置网格；末页有有效实测净位移时，用“上一页有效偏移 + 实测净位移”推导实测锚点（可超过半行），暗带只做同相位确认。</div>';
     } else if (
       kind === "page_start" ||
       kind === "skip_markers_recheck"
@@ -1096,6 +1356,19 @@
         if (data.single_page) {
           html += kvRow("单页模式", "是", "single_page");
         }
+      }
+      if (typeof data.grid_row_offset === "number") {
+        html += kvRow(
+          "有效网格 Y 偏移",
+          `${escapeHtml(fmtSigned(data.grid_row_offset))}px`,
+          "grid_row_offset"
+        );
+      }
+      if (data.end_of_list !== undefined) {
+        html += kvRow("末尾空位", yesNo(data.end_of_list), "end_of_list");
+      }
+      if (data.occupied_count !== undefined) {
+        html += kvText("占用格数", data.occupied_count, "occupied_count");
       }
       if (data.reason) {
         html += kvText("原因", data.reason, "reason");
@@ -1124,8 +1397,10 @@
       html += markerAlignmentHtml(data);
       const cells = Array.isArray(data.cells) ? data.cells : [];
       const hits = cells.filter((cell) => cell.skipped === true);
+      const gridLabel =
+        typeof data.grid_row_offset === "number" ? "有效网格" : "配置网格";
       html += sectionTitle(
-        `配置搜索窗命中（${hits.length} / ${cells.length} 格）`
+        `${gridLabel}搜索窗命中（${hits.length} / ${cells.length} 格）`
       );
       html += markerCellsTable(hits);
       html += `<details class="nested-details"><summary>全部 ${cells.length} 格分数</summary>${markerCellsTable(
@@ -1161,11 +1436,18 @@
         yesNo(data.row_alignment_enabled),
         "row_alignment_enabled"
       );
+      if (typeof data.grid_row_offset === "number") {
+        html += kvRow(
+          "有效网格 Y 偏移",
+          `${escapeHtml(fmtSigned(data.grid_row_offset))}px`,
+          "grid_row_offset"
+        );
+      }
     } else if (kind === "scroll_end") {
       html += sectionTitle("翻页结束");
-      html += kvText("原始拖动距离", data.raw_distance, "raw_distance");
-      html += kvText("额外滚动", data.extra_drag, "extra_drag");
-      html += kvText("最终距离", data.final_distance, "final_distance");
+      html += kvText("原始拖动距离（指令）", data.raw_distance, "raw_distance");
+      html += kvText("额外滚动（指令）", data.extra_drag, "extra_drag");
+      html += kvText("最终指令距离", data.final_distance, "final_distance");
       html += kvRow("提前停止", yesNo(data.stopped_early), "stopped_early");
       html += kvRow("是否末页", yesNo(data.is_last_page), "is_last_page");
       html += kvText("行高", data.row_height, "row_height");
@@ -1178,7 +1460,7 @@
         `第 ${data.from_page ?? "?"} 页 → 第 ${event.page ?? "?"} 页`,
         "from_page / page"
       );
-      html += kvText("拖动距离", data.actual_distance, "actual_distance");
+      html += kvText("指令距离", data.actual_distance, "actual_distance");
       html += kvRow("是否末页", yesNo(data.is_last_page), "is_last_page");
       html += kvRow(
         "停止请求已置位",
@@ -1190,6 +1472,14 @@
         yesNo(data.row_alignment_enabled),
         "row_alignment_enabled"
       );
+      html += sectionTitle("净位移测量");
+      html += scrollMeasurementHtml(data.measurement);
+      if (data.tail_measurement) {
+        html += sectionTitle("额外滚动段净位移测量");
+        html += scrollMeasurementHtml(data.tail_measurement);
+        html +=
+          '<div class="muted" style="margin:6px 0">末页跳行会校验整帧实测与额外段补测的滚动行数；行数冲突时以补测为准，见 last_page_skip_rows 的 measurement_conflict。</div>';
+      }
     } else if (kind === "scroll_extra_row") {
       html += sectionTitle("滚动到底（额外滚动前）");
       html += '<div class="muted" style="margin:6px 0">本事件帧为原始拖动结束、额外滚动开始前的画面；额外滚动后的画面看 scroll_after 或下一页 page_start。</div>';
@@ -1239,11 +1529,101 @@
     } else if (kind === "last_page_skip_rows") {
       html += sectionTitle("末页跳过行");
       html += kvText("页号", event.page, "page");
-      html += kvText("实际拖动", data.actual_drag, "actual_drag");
+      html += kvText("总指令距离", data.actual_drag, "actual_drag");
+      html += kvText("额外滚动", data.extra_drag, "extra_drag");
+      html += kvText("原始拖动距离", data.raw_drag, "raw_drag");
+      html += kvText(
+        "实测净位移",
+        typeof data.measured_displacement === "number"
+          ? `${data.measured_displacement}px`
+          : null,
+        "measured_displacement"
+      );
       html += kvText("行高", data.row_height, "row_height");
       html += kvText("总行数", data.total_rows, "total_rows");
+      html += kvText("滚动行数", data.scrolled_rows, "scrolled_rows");
       html += kvText("计算跳过行数", data.skip_rows, "skip_rows");
       html += kvText("起始行", data.start_row, "start_row");
+      const calculationText =
+        data.calculation === "measured_tail"
+          ? data.measurement_conflict
+            ? "实测净位移（整帧行数冲突，采用额外段补测）"
+            : "实测净位移（额外滚动段补测）"
+          : data.calculation === "command_fallback" || data.fallback
+            ? "指令距离回退"
+            : "实测净位移";
+      html += kvRow(
+        "计算口径",
+        calculationText,
+        "calculation / fallback"
+      );
+      if (
+        data.measurement_conflict &&
+        typeof data.measurement?.displacement === "number" &&
+        typeof data.tail_estimate?.total_displacement === "number"
+      ) {
+        const rowHeight = Number(data.row_height);
+        const rowsOf = (value) =>
+          rowHeight > 0 ? `${Math.ceil(value / rowHeight)} 行` : "? 行";
+        html += kvRow(
+          "整帧实测与补测冲突",
+          `整帧 ${data.measurement.displacement}px（${rowsOf(
+            data.measurement.displacement
+          )}）与补测 ${data.tail_estimate.total_displacement}px（${rowsOf(
+            data.tail_estimate.total_displacement
+          )}）不一致，采用补测值`,
+          "measurement_conflict"
+        );
+      }
+      if (data.fallback_reason) {
+        html += kvText(
+          data.calculation === "measured_tail" ? "整帧实测失败原因" : "回退原因",
+          data.fallback_reason,
+          "fallback_reason"
+        );
+      }
+      html += scrollMeasurementHtml(data.measurement);
+      if (data.tail_measurement) {
+        html += sectionTitle(
+          data.calculation === "measured_tail"
+            ? "额外滚动段净位移测量（用于补测）"
+            : "额外滚动段净位移测量（用于校验）"
+        );
+        html += scrollMeasurementHtml(data.tail_measurement);
+      }
+      if (data.tail_estimate) {
+        html += sectionTitle("额外段补测位移");
+        html += kvText(
+          "上一页有效偏移",
+          data.tail_estimate.previous_offset,
+          "tail_estimate.previous_offset"
+        );
+        html += kvText(
+          "本页有效偏移",
+          data.tail_estimate.current_offset,
+          "tail_estimate.current_offset"
+        );
+        html += kvText(
+          "原始拖动距离",
+          data.tail_estimate.raw_drag,
+          "tail_estimate.raw_drag"
+        );
+        html += kvText(
+          "原始段位移",
+          data.tail_estimate.pre_extra_displacement,
+          "tail_estimate.pre_extra_displacement"
+        );
+        html += kvText(
+          "额外段位移",
+          data.tail_estimate.tail_displacement,
+          "tail_estimate.tail_displacement"
+        );
+        html += kvText(
+          "合计位移",
+          data.tail_estimate.total_displacement,
+          "tail_estimate.total_displacement"
+        );
+      }
     } else {
       html += sectionTitle("事件数据");
       html += genericDataHtml(data);
@@ -1268,6 +1648,112 @@
       )
       .join("");
     return `<table class="data-table"><thead><tr><th>行</th><th>列</th><th>标记</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function fmtFirstEmpty(value) {
+    if (Array.isArray(value) && value.length >= 2) {
+      return `R${Number(value[0]) + 1}C${Number(value[1]) + 1}`;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      Number.isInteger(value.row) &&
+      Number.isInteger(value.col)
+    ) {
+      return `R${value.row + 1}C${value.col + 1}`;
+    }
+    return "—";
+  }
+
+  function occupancyStateBadge(cell) {
+    const labels = {
+      occupied: "占用",
+      empty: "空位",
+      uncertain: "不确定",
+    };
+    const label = labels[cell.state] || cell.state || "未知";
+    const cls = cell.state === "occupied" ? "kind-lock" : "kind-skip";
+    const used = cell.used_as_occupied ? "（按占用）" : "";
+    return `<span class="badge ${cls}">${escapeHtml(label)}</span>${used}`;
+  }
+
+  function occupancyCellsTable(cells) {
+    if (!Array.isArray(cells) || !cells.length) {
+      return '<div class="muted">无</div>';
+    }
+    const rows = cells
+      .map(
+        (cell) =>
+          `<tr><td>R${Number(cell.row) + 1}C${Number(cell.col) + 1}</td>` +
+          `<td>${occupancyStateBadge(cell)}</td>` +
+          `<td>${escapeHtml(
+            typeof cell.white_ratio === "number"
+              ? cell.white_ratio.toFixed(3)
+              : "—"
+          )}</td>` +
+          `<td>${escapeHtml(
+            typeof cell.mean_brightness === "number"
+              ? cell.mean_brightness.toFixed(1)
+              : "—"
+          )}</td>` +
+          `<td>${cell.used_as_occupied ? "是" : "否"}</td></tr>`
+      )
+      .join("");
+    return `<table class="data-table"><thead><tr><th>行/列</th><th>观测</th><th>白占比</th><th>平均亮度</th><th>按占用</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function scrollMeasurementHtml(measurement) {
+    if (!measurement) {
+      return '<div class="muted">本事件未记录净位移测量（旧 trace、非末页或测量未执行）。</div>';
+    }
+    let html = "";
+    html += kvRow("测量有效", yesNo(measurement.valid), "measurement.valid");
+    html += kvText(
+      "实测净位移",
+      typeof measurement.displacement === "number"
+        ? `${measurement.displacement}px`
+        : null,
+      "measurement.displacement"
+    );
+    html += kvText("原因", measurement.reason, "measurement.reason");
+    html += kvText("高置信条带支持", measurement.support, "measurement.support");
+    html += kvText(
+      "最高相关分",
+      fmtScore(measurement.peak_score),
+      "measurement.peak_score"
+    );
+    html += kvText(
+      "候选/纹理条带",
+      `${measurement.candidate_count ?? "?"} / ${measurement.strip_count ?? "?"}`,
+      "measurement.candidate_count / strip_count"
+    );
+    html += kvRow(
+      "预期位移区间",
+      `${escapeHtml(measurement.expected_min ?? "?")} .. ${escapeHtml(
+        measurement.expected_max ?? "∞"
+      )}px`,
+      "measurement.expected_min / expected_max"
+    );
+    const clusters = Array.isArray(measurement.clusters)
+      ? measurement.clusters
+      : [];
+    if (clusters.length) {
+      const rows = clusters
+        .map(
+          (cluster) =>
+            `<tr><td>${escapeHtml(cluster.displacement)}px${
+              cluster.selected ? "（选中）" : ""
+            }</td><td>${escapeHtml(cluster.support)}</td>` +
+            `<td>${escapeHtml(fmtScore(cluster.peak_score))}</td>` +
+            `<td>${escapeHtml(fmtScore(cluster.total_score))}</td>` +
+            `<td>${cluster.in_range ? "是" : "否"}</td></tr>`
+        )
+        .join("");
+      html += `<details class="nested-details"><summary>候选位移簇（${
+        clusters.length
+      } 个）</summary><table class="data-table"><thead><tr><th>位移</th><th>支持</th><th>最高分</th><th>总分</th><th>区间内</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    }
+    return html;
   }
 
   function markerCellsTable(cells) {
@@ -1729,15 +2215,19 @@
     const decision = resolveDecision(selected, recognition);
     const page =
       selected.page ?? recognition?.page ?? frameEvent.page ?? null;
+    const gridOffset = getGridOffset(page, selected.seq);
 
     if (state.layers.grid) {
-      drawGrid(layout, page, selected.seq);
+      drawGrid(layout, page, selected.seq, gridOffset);
     }
     if (state.layers.marker) {
       drawMarkerScan(layout, page, selected.seq);
     }
     if (state.layers.skip) {
-      drawSkips(layout, page, selected.seq);
+      drawSkips(layout, page, selected.seq, gridOffset);
+    }
+    if (state.layers.occupancy) {
+      drawPageOccupancy(layout, page, selected.seq, gridOffset);
     }
     if (state.layers.recognition && recognition) {
       drawRecognition(recognition);
@@ -1752,7 +2242,8 @@
         decision,
         layout,
         page,
-        selected.seq
+        selected.seq,
+        gridOffset
       );
     }
     if (state.layers.scroll && SCROLL_OVERLAY_KINDS.has(selected.kind)) {
@@ -1760,7 +2251,7 @@
     }
   }
 
-  function drawGrid(layout, page, uptoSeq) {
+  function drawGrid(layout, page, uptoSeq, gridOffset = 0) {
     if (page === null || page === undefined) return;
     const xs = Array.isArray(layout.essence_icon_x_list)
       ? layout.essence_icon_x_list
@@ -1770,7 +2261,7 @@
       : [];
     for (let row = 0; row < ys.length; row++) {
       for (let col = 0; col < xs.length; col++) {
-        const geometry = cellGeometry(layout, row, col);
+        const geometry = cellGeometry(layout, row, col, gridOffset);
         if (!geometry) continue;
         const element = svgEl("rect", {
           x: geometry.x - geometry.w / 2,
@@ -1789,7 +2280,7 @@
     }
   }
 
-  function drawSkips(layout, page, uptoSeq) {
+  function drawSkips(layout, page, uptoSeq, gridOffset = 0) {
     if (page === null || page === undefined) return;
     const skipEvent = getSkipCellsEvent(page, uptoSeq);
     if (!skipEvent || !isScanStateCurrent(skipEvent, uptoSeq)) return;
@@ -1797,7 +2288,7 @@
       ? skipEvent.data.skipped_cells
       : [];
     for (const skip of skips) {
-      const geometry = cellGeometry(layout, skip.row, skip.col);
+      const geometry = cellGeometry(layout, skip.row, skip.col, gridOffset);
       if (!geometry) continue;
       const element = svgEl("rect", {
         x: geometry.x - geometry.w / 2,
@@ -1822,6 +2313,62 @@
         Math.max(15, geometry.y - geometry.h / 2 + 16),
         true
       );
+    }
+  }
+
+  function occupancyCellTooltip(cell, data) {
+    const stateLabel = {
+      occupied: "占用",
+      empty: "空位",
+      uncertain: "不确定",
+    }[cell.state] || cell.state;
+    const patch = roiToRect(cell.window);
+    return (
+      `<b>第 ${Number(cell.row) + 1} 行第 ${Number(cell.col) + 1} 列 · 卡片占用</b>` +
+      `<div class="tip-row">观测：${escapeHtml(stateLabel)} · 最终按占用：${
+        cell.used_as_occupied ? "是" : "否"
+      }</div>` +
+      `<div class="tip-row">白占比：${escapeHtml(
+        typeof cell.white_ratio === "number"
+          ? cell.white_ratio.toFixed(4)
+          : "—"
+      )} · 平均亮度：${escapeHtml(
+        typeof cell.mean_brightness === "number"
+          ? cell.mean_brightness.toFixed(1)
+          : "—"
+      )}</div>` +
+      `<div class="tip-row muted">采样 patch：${escapeHtml(
+        fmtRect(cell.window)
+      )}${patch ? "" : "（超出画面）"}</div>` +
+      `<div class="tip-row muted">判定：${escapeHtml(
+        data.reason ?? "—"
+      )}${data.end_of_list ? " · 已检测到末尾空位" : ""}</div>`
+    );
+  }
+
+  function drawPageOccupancy(layout, page, uptoSeq, gridOffset = 0) {
+    if (page === null || page === undefined) return;
+    const occupancy = getLatestPageOccupancy(page, uptoSeq);
+    if (!occupancy || !isScanStateCurrent(occupancy, uptoSeq)) return;
+    const cells = Array.isArray(occupancy.data?.cells)
+      ? occupancy.data.cells
+      : [];
+    for (const cell of cells) {
+      const geometry = cellGeometry(layout, cell.row, cell.col, gridOffset);
+      if (!geometry) continue;
+      const state = cell.state || "uncertain";
+      const element = svgEl("rect", {
+        x: geometry.x - geometry.w / 2,
+        y: geometry.y - geometry.h / 2,
+        width: geometry.w,
+        height: geometry.h,
+        rx: 6,
+        class: `occupancy-cell occupancy-${state}${
+          cell.used_as_occupied ? " occupancy-used" : ""
+        }`,
+      });
+      makeInteractive(element, occupancyCellTooltip(cell, occupancy.data || {}));
+      dom.overlay.appendChild(element);
     }
   }
 
@@ -2048,11 +2595,12 @@
     decision,
     layout,
     page,
-    uptoSeq
+    uptoSeq,
+    gridOffset = 0
   ) {
     const cell = event.cell || recognition?.cell;
     if (!cell || page === null || page === undefined) return;
-    const geometry = cellGeometry(layout, cell.row, cell.col);
+    const geometry = cellGeometry(layout, cell.row, cell.col, gridOffset);
     if (!geometry) return;
     const quality =
       decision?.kind === "cell_decision"
@@ -2352,6 +2900,7 @@
     });
     const layerBindings = [
       ["layerGrid", "grid"],
+      ["layerOccupancy", "occupancy"],
       ["layerMarker", "marker"],
       ["layerRecognition", "recognition"],
       ["layerLevel", "level"],

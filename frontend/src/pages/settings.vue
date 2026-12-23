@@ -852,18 +852,6 @@
               <v-alert border="start" class="mt-2" type="info" variant="tonal">
                 启用后，翻页结束时会根据基质间的间隙暗带匹配，微调页面。
               </v-alert>
-              <v-switch
-                v-model="fixPageFlipOverscroll"
-                class="mt-2"
-                color="primary"
-                density="comfortable"
-                hide-details
-                label="修正翻页滚动过量（实验性质）"
-              />
-              <v-alert border="start" class="mt-2" type="warning" variant="tonal">
-                默认关闭。启用后，若翻页后第一行被判定为已扫描过的重复基质，会向上调整 3/4
-                行并重扫第一行。
-              </v-alert>
             </div>
           </v-expand-transition>
         </v-expansion-panel-text>
@@ -1454,7 +1442,6 @@ const trashAction = ref('unlock')
 const nonFiveStarBehavior = ref('process')
 const autoPageFlip = ref(true)
 const fixGridRowOffsetAfterPageFlip = ref(true)
-const fixPageFlipOverscroll = ref(false)
 const skipLockedEssence = ref(false)
 const skipDeprecatedEssence = ref(false)
 const highLevelTreasureEnabled = ref(false)
@@ -1810,7 +1797,6 @@ const config = computed(() => {
     non_five_star_behavior: nonFiveStarBehavior.value,
     auto_page_flip: autoPageFlip.value,
     fix_grid_row_offset_after_page_flip: fixGridRowOffsetAfterPageFlip.value,
-    fix_page_flip_overscroll: fixPageFlipOverscroll.value,
     skip_locked_essence: skipLockedEssence.value,
     skip_deprecated_essence: skipDeprecatedEssence.value,
     // window_last_* 由程序在退出时写入，客户端不提交，避免用加载时的旧值覆盖新尺寸
@@ -1907,7 +1893,6 @@ async function getConfig() {
     non_five_star_behavior,
     auto_page_flip,
     fix_grid_row_offset_after_page_flip,
-    fix_page_flip_overscroll,
     skip_locked_essence,
     skip_deprecated_essence,
     window_size_mode,
@@ -1973,7 +1958,6 @@ async function getConfig() {
   nonFiveStarBehavior.value = non_five_star_behavior || 'process'
   autoPageFlip.value = auto_page_flip !== undefined ? auto_page_flip : true
   fixGridRowOffsetAfterPageFlip.value = fix_grid_row_offset_after_page_flip !== false
-  fixPageFlipOverscroll.value = fix_page_flip_overscroll === true
   skipLockedEssence.value = skip_locked_essence === true
   skipDeprecatedEssence.value = skip_deprecated_essence === true
   windowSizeMode.value =

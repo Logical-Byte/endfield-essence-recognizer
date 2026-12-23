@@ -672,6 +672,20 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.high_level_treasure_sum_threshold == 9
 
 
+@pytest.mark.parametrize("from_version", range(2, UserSetting._VERSION))
+def test_migration_force_disables_page_flip_overscroll(from_version):
+    """v12 起前端不再提供滚动过量修正开关，任何旧版本迁移后都应为关闭。"""
+    migrated = UserSetting.migrate_from_old_version(
+        {
+            "version": from_version,
+            "fix_page_flip_overscroll": True,
+        }
+    )
+
+    assert migrated.version == UserSetting._VERSION
+    assert migrated.fix_page_flip_overscroll is False
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -767,7 +781,8 @@ def test_migration_preserves_existing_settings(from_version):
     """从任意旧版本迁移到当前版本，既有设置都不应被迁移逻辑覆盖。
 
     逐版本手写用例只覆盖了部分步骤，这里对每个入口版本统一断言：迁移后落在当前
-    版本，且已经带值的字段原样保留。各版本新增字段的默认值由
+    版本，且已经带值的字段原样保留（有意强制关闭的
+    `fix_page_flip_overscroll` 除外）。各版本新增字段的默认值由
     `test_migration_sets_all_required_fields` 负责。
     """
     migrated = UserSetting.migrate_from_old_version(
