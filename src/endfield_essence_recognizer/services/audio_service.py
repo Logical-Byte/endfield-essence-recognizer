@@ -275,13 +275,19 @@ class AudioService:
         """播放基质扫描自然完成提示音。"""
         self._play_event(SoundEvent.COMPLETE)
 
-    def stop(self) -> None:
-        """立即停止当前正在播放的提示音。"""
+    def stop(self) -> bool:
+        """立即停止当前正在播放的提示音。
+
+        Returns:
+            是否成功发出停止请求；失败时记录日志并返回 False。
+        """
         try:
             with self._play_lock:
                 winsound.PlaySound(None, 0)
+            return True
         except Exception as e:
             logger.error("Failed to stop sound: {}", e)
+            return False
 
     def preview(
         self, event: SoundEvent, sound: str | None = None

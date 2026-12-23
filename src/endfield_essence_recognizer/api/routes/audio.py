@@ -119,8 +119,8 @@ async def stop_sound(
     audio_service: AudioService = Depends(get_audio_service),
 ) -> dict[str, bool]:
     """立即停止当前正在播放的提示音（含试音）。"""
-    await asyncio.to_thread(audio_service.stop)
-    return {"stopped": True}
+    stopped = await asyncio.to_thread(audio_service.stop)
+    return {"stopped": stopped}
 
 
 @router.post("/select_file")

@@ -20,6 +20,7 @@ from endfield_essence_recognizer.services.audio_service import (
 def mock_audio_service():
     service = MagicMock()
     service.preview.return_value = (True, "", 800)
+    service.stop.return_value = True
     return service
 
 
@@ -83,6 +84,14 @@ def test_stop_sound(client, mock_audio_service):
     response = client.post("/api/audio/stop")
     assert response.status_code == 200
     assert response.json() == {"stopped": True}
+    mock_audio_service.stop.assert_called_once()
+
+
+def test_stop_sound_reports_failure(client, mock_audio_service):
+    mock_audio_service.stop.return_value = False
+    response = client.post("/api/audio/stop")
+    assert response.status_code == 200
+    assert response.json() == {"stopped": False}
     mock_audio_service.stop.assert_called_once()
 
 

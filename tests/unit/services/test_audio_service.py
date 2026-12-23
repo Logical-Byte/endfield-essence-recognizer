@@ -309,8 +309,21 @@ def test_audio_service_rechecks_master_switch_before_playback(
 @patch(WINSOUND_PATH)
 def test_audio_service_stop(mock_winsound, profile, tmp_path):
     service, _setting = make_service(profile, tmp_path)
-    service.stop()
+    assert service.stop() is True
     mock_winsound.PlaySound.assert_called_once_with(None, 0)
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
+@patch(WINSOUND_PATH)
+def test_audio_service_stop_failure_is_logged(
+    mock_winsound, mock_logger, profile, tmp_path
+):
+    mock_winsound.PlaySound.side_effect = Exception("Audio device error")
+    service, _setting = make_service(profile, tmp_path)
+
+    assert service.stop() is False
+    mock_logger.error.assert_called()
+    assert "Failed to stop sound" in mock_logger.error.call_args[0][0]
 
 
 @patch("endfield_essence_recognizer.services.audio_service.logger")
