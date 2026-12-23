@@ -341,8 +341,8 @@ class UserSetting(BaseModel):
     """是否播放任务开始提示音。"""
     stop_sound_enabled: bool = True
     """是否播放手动停止提示音。"""
-    complete_sound_enabled: bool = True
-    """是否播放基质扫描自然完成提示音。"""
+    complete_sound_enabled: bool = False
+    """是否播放基质扫描自然完成提示音；默认关闭，避免升级后突然出声。"""
     start_sound: str = "enable"
     """开始提示音：内置音频 id 或自定义 WAV 文件绝对路径。"""
     stop_sound: str = "disable"
@@ -560,7 +560,8 @@ class UserSetting(BaseModel):
 
         未发布前的同一次变更合并到同一个版本号：严格开关默认关闭（保持旧判定），
         相加方式默认按等级相加（保持旧行为），另两种折算的阈值给 +2/+2/+2 档默认值。
-        提示音字段默认开启并沿用原有开始/停止音效。
+        提示音字段沿用原有开始/停止音效并默认开启；完成提示音是新增行为，默认关闭，
+        避免老用户升级后第一次扫描完成时被突然出现的声音吓到。
         """
         data.setdefault("high_level_treasure_only_require_all_entries", False)
         data.setdefault("non_five_star_high_level_only_require_all_entries", False)
@@ -574,7 +575,7 @@ class UserSetting(BaseModel):
         data.setdefault("sound_volume", 100)
         data.setdefault("start_sound_enabled", True)
         data.setdefault("stop_sound_enabled", True)
-        data.setdefault("complete_sound_enabled", True)
+        data.setdefault("complete_sound_enabled", False)
         data.setdefault("start_sound", "enable")
         data.setdefault("stop_sound", "disable")
         data.setdefault("complete_sound", "audio1")

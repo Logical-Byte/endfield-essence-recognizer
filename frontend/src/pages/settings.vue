@@ -1482,7 +1482,7 @@ const redundantAction = ref('deprecate')
 const soundVolume = ref(100)
 const startSoundEnabled = ref(true)
 const stopSoundEnabled = ref(true)
-const completeSoundEnabled = ref(true)
+const completeSoundEnabled = ref(false)
 const startSound = ref('enable')
 const stopSound = ref('disable')
 const completeSound = ref('audio1')
@@ -2011,7 +2011,7 @@ async function getConfig() {
   soundVolume.value = sound_volume ?? 100
   startSoundEnabled.value = start_sound_enabled !== false
   stopSoundEnabled.value = stop_sound_enabled !== false
-  completeSoundEnabled.value = complete_sound_enabled !== false
+  completeSoundEnabled.value = complete_sound_enabled === true
   startSound.value = start_sound || 'enable'
   stopSound.value = stop_sound || 'disable'
   completeSound.value = complete_sound || 'audio1'
