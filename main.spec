@@ -67,6 +67,7 @@ coll = COLLECT(
 # 这里不做任何错误处理，如果有错误就构建失败
 paths = [
     (Path("README.md"), Path(DISTPATH) / NAME),
+    (Path("CHANGELOG.md"), Path(DISTPATH) / NAME),
     (Path("resources/images/遇到报错解决方法.webp"), Path(DISTPATH) / NAME),
     (Path("resources/texts/界面白屏解决方法.md"), Path(DISTPATH) / NAME),
     (Path("resources"), Path(DISTPATH) / NAME / "resources"),

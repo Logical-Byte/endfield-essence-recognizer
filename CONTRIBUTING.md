@@ -122,6 +122,21 @@ _MIGRATIONS: ClassVar[dict[int, Any]] = {
 
 ---
 
+## 更新日志 (CHANGELOG.md)
+
+仓库根目录的 [CHANGELOG.md](CHANGELOG.md) 会随安装包分发，也是应用内「更新日志」的数据源。用户可见的新增、修复与调整，请在提交 PR 前写入顶部的「未发布」小节：
+
+* 按 `### 新增`、`### 修复`、`### 调整` 分类。
+* 每条用一句用户能理解的话描述变化，不写实现细节、版本号或日期。
+* 同一项改动在多个提交中完成时合并为一条，避免重复。
+* 如果顶部暂时没有 `## 未发布`，在最新版本小节之前补一个。
+
+只涉及文档、测试、重构、依赖或 CI，且没有用户可见变化时，无需填写更新日志；PR 模板中有对应的确认项。版本号和日期的归档由维护者发版时自动完成，贡献者不要把「未发布」改成版本标题。
+
+自动化发布只支持稳定版 tag `vX.Y.Z`；预发布或实验 tag 不会触发构建工作流。
+
+---
+
 ## 审核与接受标准
 
 维护者在进行代码审查 (Review) 时将重点关注以下几点：
@@ -385,34 +400,29 @@ uv run python scripts/generate_manifest.py --dist-dir dist/endfield-essence-reco
 
 3. **更新武器图片**：参考 <https://data.akedata.wiki/asset-sync-index.json>
 
-### 2. 更新版本号并提交
+### 2. 运行发版脚本
 
-1. 修改 `pyproject.toml` 中的版本号：
+确认当前位于 `dev` 分支、工作区干净，且已同步目标 remote 的 `dev`。在仓库根目录执行：
 
-   ```toml
-   version = "X.Y.Z"  # 改为新版本号
-   ```
+```bash
+# 可选：做本地前置检查并预览将执行的步骤（不联网校验远端同步与远端 tag）
+uv run python scripts/release.py X.Y.Z --remote origin --dry-run
 
-2. 同步 `uv.lock`：
+# 更新版本号、整理 CHANGELOG、提交、打标签并推送
+uv run python scripts/release.py X.Y.Z --remote origin
+```
 
-   ```bash
-   uv sync
-   ```
+`--remote` 指定目标仓库对应的 `git remote` 名称，可用 `git remote -v` 查看；官方仓库通常为 `origin`，fork 开发时常见为 `upstream`。如果不指定 `--remote`，脚本会列出可用 remote 并在执行前要求选择并再次确认目标仓库；非交互环境必须显式传入 `--remote`。脚本只允许当前分支为 `dev`，并会校验本地 `dev` 与目标 remote 的 `dev` 一致、远端没有同名 tag。
 
-3. 提交并推送：
+脚本会完成：
 
-   ```bash
-   git add pyproject.toml uv.lock
-   git commit -m "chore: release X.Y.Z"
-   git push
-   ```
+1. 将 `pyproject.toml` 中的版本号改为 `X.Y.Z`；
+2. 执行 `uv sync`，同步 `uv.lock`；
+3. 将 `CHANGELOG.md` 顶部的「未发布」改为 `## vX.Y.Z - YYYY-MM-DD`（日期为运行当天），并在最上方插入新的空「未发布」；
+4. 提交 `pyproject.toml`、`uv.lock`、`CHANGELOG.md`，提交信息为 `chore: release X.Y.Z`；
+5. 创建 tag `vX.Y.Z`，并将 `dev` 与新 tag 一起推送到目标 remote。
 
-4. 创建并推送标签（GitHub Actions 检测到标签后会自动构建并创建 Release）：
-
-   ```bash
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
+其中任意一步失败，脚本会回滚本轮写入的文件、创建的本地提交与 tag。推送 tag 后，GitHub Actions 会自动构建并创建 Release。构建工作流会在打包前校验 tag、`pyproject.toml` 的版本号和 `CHANGELOG.md` 的版本段是否一致；如果绕过脚本手动发版且遗漏了更新日志，构建会直接失败。
 
 ### 3. 等待工作流自动完成
 

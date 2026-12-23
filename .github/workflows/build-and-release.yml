@@ -2,13 +2,18 @@ name: Build with PyInstaller and Release
 on:
   push:
     tags:
-      - "v*"
+      # 仅稳定版 vX.Y.Z 触发发布，预发布 tag 不自动构建
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 jobs:
   build-and-release:
     permissions:
       contents: write
+
+    # Windows runner 的 Python 默认使用 cp1252，统一使用 UTF-8 输出中文日志。
+    env:
+      PYTHONIOENCODING: utf-8
 
     strategy:
       matrix:
@@ -43,6 +48,12 @@ jobs:
       - name: Install dependencies
         run: |
           uv sync --no-dev --group build
+
+      - name: Validate release version and changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          uv run --no-dev --group build python scripts/release.py --check "${{ github.ref_name }}"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -153,8 +164,6 @@ jobs:
         id: generate_incremental
         if: steps.previous_release.outputs.has_previous == 'true'
         shell: pwsh
-        env:
-          PYTHONIOENCODING: utf-8
         run: |
           # Read actual version from old manifest (tag version may differ)
           $oldManifestPath = "${{ steps.extract_previous.outputs.old_dist_dir }}/_internal/manifest.json"

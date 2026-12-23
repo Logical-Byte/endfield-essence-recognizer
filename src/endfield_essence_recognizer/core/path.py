@@ -39,3 +39,8 @@ def get_screenshots_dir() -> Path:
 def get_exports_dir() -> Path:
     """Get the path to the exports directory in the root directory."""
     return get_root_dir() / "exports"
+
+
+def get_webview_data_dir() -> Path:
+    """返回 WebView 持久化数据目录（localStorage、cookies 等）。"""
+    return get_root_dir() / "webview_data"

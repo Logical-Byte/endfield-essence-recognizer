@@ -631,12 +631,12 @@ def test_migration_sets_all_required_fields():
     assert migrated.non_five_star_high_level_sum_weighted_threshold == 12
     assert migrated.non_five_star_high_level_sum_grease_threshold == 180
 
-    # 同属 v11→v12 的提示音字段（默认开启、沿用原开始/停止音效）
+    # 同属 v11→v12 的提示音字段（开始/停止默认开启并沿用原音效，完成音默认关闭）
     assert migrated.sound_enabled is True
     assert migrated.sound_volume == 100
     assert migrated.start_sound_enabled is True
     assert migrated.stop_sound_enabled is True
-    assert migrated.complete_sound_enabled is True
+    assert migrated.complete_sound_enabled is False
     assert migrated.start_sound == "enable"
     assert migrated.stop_sound == "disable"
     assert migrated.complete_sound == "audio1"
@@ -663,6 +663,7 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.non_five_star_high_level_sum_mode == "level"
     assert migrated.sound_enabled is True
     assert migrated.sound_volume == 100
+    assert migrated.complete_sound_enabled is False
     assert migrated.start_sound == "enable"
     assert migrated.stop_sound == "disable"
     assert migrated.complete_sound == "audio1"

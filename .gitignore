@@ -23,6 +23,9 @@ screenshots/
 # 宝藏基质导出的图片
 exports/
 
+# WebView 持久化存储（localStorage、cookies 等）
+webview_data/
+
 # local app settings
 config.json
 config.backup.*.json

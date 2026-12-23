@@ -1375,6 +1375,7 @@ import {
   getGemTagName,
   getStatsForWeapon,
 } from '@/utils/gameData/weapon'
+import { DEFAULT_COMPLETE_SOUND_ENABLED, resolveCompleteSoundEnabled } from '@/utils/soundSetting'
 
 const theme = useTheme()
 const { weaponTypes, weaponsMap, rarityColors, essencesMap } = useStaticData()
@@ -1482,7 +1483,7 @@ const redundantAction = ref('deprecate')
 const soundVolume = ref(100)
 const startSoundEnabled = ref(true)
 const stopSoundEnabled = ref(true)
-const completeSoundEnabled = ref(true)
+const completeSoundEnabled = ref(DEFAULT_COMPLETE_SOUND_ENABLED)
 const startSound = ref('enable')
 const stopSound = ref('disable')
 const completeSound = ref('audio1')
@@ -2011,7 +2012,7 @@ async function getConfig() {
   soundVolume.value = sound_volume ?? 100
   startSoundEnabled.value = start_sound_enabled !== false
   stopSoundEnabled.value = stop_sound_enabled !== false
-  completeSoundEnabled.value = complete_sound_enabled !== false
+  completeSoundEnabled.value = resolveCompleteSoundEnabled(complete_sound_enabled)
   startSound.value = start_sound || 'enable'
   stopSound.value = stop_sound || 'disable'
   completeSound.value = complete_sound || 'audio1'

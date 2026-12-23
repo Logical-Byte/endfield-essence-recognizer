@@ -21,6 +21,7 @@
         项目地址
       </v-btn>
       <v-btn prepend-icon="mdi-update" @click="checkForUpdates(true)">检查更新</v-btn>
+      <v-btn prepend-icon="mdi-history" @click="openChangelogHistory">更新日志</v-btn>
       <v-btn
         href="https://qm.qq.com/cgi-bin/qm/qr?k=1xqRp7JwQHwGswa-8_SMFuAsRYYRnF8J"
         prepend-icon="mdi-qqchat"
@@ -277,9 +278,11 @@
 </template>
 
 <script lang="ts" setup>
+import { useChangelog } from '@/composables/useChangelog'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
 
 const { checkForUpdates } = useUpdateChecker()
+const { openChangelogHistory } = useChangelog()
 </script>
 
 <style scoped lang="scss">

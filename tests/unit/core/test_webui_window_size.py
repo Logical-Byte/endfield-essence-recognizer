@@ -7,9 +7,16 @@
 """
 
 import json
+import sys
+import types
+from importlib import import_module
 from pathlib import Path
 
+import pytest
+
+from endfield_essence_recognizer.core import config as core_config
 from endfield_essence_recognizer.core import webui
+from endfield_essence_recognizer.core.path import get_webview_data_dir
 
 
 def _write_config(tmp_path: Path, data: dict) -> Path:
@@ -21,6 +28,55 @@ def _write_config(tmp_path: Path, data: dict) -> Path:
 def test_read_window_size_without_config_uses_default(tmp_path: Path):
     """配置文件不存在时使用默认尺寸，而不是抛异常。"""
     assert webui.read_window_size(tmp_path / "missing.json") == (1600, 900)
+
+
+def test_webview_start_options_enable_persistent_storage():
+    """桌面窗口必须关闭私有模式并使用固定存储目录，否则 localStorage 会丢失。"""
+    options = webui.get_webview_start_options(is_dev=False)
+
+    assert options["debug"] is False
+    assert options["private_mode"] is False
+    assert options["storage_path"] == str(get_webview_data_dir())
+
+
+def test_start_pywebview_passes_persistent_storage_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """启动入口必须把持久化存储选项真正传给 webview.start。"""
+
+    class _ClosingEvent:
+        def __iadd__(self, _handler: object) -> object:
+            return self
+
+    class _FakeWindow:
+        def __init__(self) -> None:
+            self.events = types.SimpleNamespace(closing=_ClosingEvent())
+
+    start_calls: list[dict[str, object]] = []
+    fake_webview = types.ModuleType("webview")
+    fake_webview.create_window = lambda **_kwargs: _FakeWindow()
+    fake_webview.start = lambda **kwargs: start_calls.append(kwargs)
+    config = types.SimpleNamespace(dev_mode=False, webview_url="http://localhost:325")
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(core_config, "get_server_config", lambda: config)
+    monkeypatch.setattr(webui, "get_server_config", lambda: config)
+    monkeypatch.setattr(webui, "read_window_size", lambda: (1600, 900))
+
+    module_name = "endfield_essence_recognizer.webui"
+    sys.modules.pop(module_name, None)
+    try:
+        webui_module = import_module(module_name)
+        webui_module.start_pywebview()
+    finally:
+        sys.modules.pop(module_name, None)
+
+    assert start_calls == [
+        {
+            "debug": False,
+            "private_mode": False,
+            "storage_path": str(get_webview_data_dir()),
+        }
+    ]
 
 
 def test_read_window_size_with_corrupt_json_uses_default(tmp_path: Path):

@@ -1,6 +1,6 @@
 <template>
   <!-- 发现新版本 -->
-  <v-snackbar v-model="hasNewVersionDialog" vertical>
+  <v-snackbar v-model="newVersionDialogVisible" vertical>
     <p><strong>发现新版本！</strong></p>
     <p><strong>当前版本：</strong>{{ currentVersion }}</p>
     <p><strong>最新版本：</strong>{{ updateInfo?.latestVersion }}</p>
@@ -171,6 +171,7 @@
 
 <script lang="ts" setup>
 import { computed } from 'vue'
+import { useChangelog } from '@/composables/useChangelog'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
 import { useUpdateMirrors } from '@/composables/useUpdateMirrors'
 
@@ -203,6 +204,16 @@ const {
   cancelSha256Mismatch,
   cancelDownload,
 } = useUpdateChecker()
+
+const { changelogDialogOpen } = useChangelog()
+
+// 启动时更新内容弹窗优先展示；新版本提示等弹窗关闭后再出现，避免两个提示叠加。
+const newVersionDialogVisible = computed({
+  get: () => hasNewVersionDialog.value && !changelogDialogOpen.value,
+  set: (value: boolean) => {
+    hasNewVersionDialog.value = value
+  },
+})
 
 const { mirrorOptions } = useUpdateMirrors()
 
