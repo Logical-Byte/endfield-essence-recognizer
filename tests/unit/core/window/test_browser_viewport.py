@@ -247,3 +247,34 @@ def test_screenshot_hwnd_print_returns_bgr(monkeypatch):
     mem_dc.DeleteDC.assert_called_once()
     image_dc.DeleteDC.assert_called_once()
     fake_win32gui.DeleteObject.assert_called_once_with(999)
+
+
+def test_screenshot_hwnd_print_failure_releases_gdi_objects(monkeypatch):
+    hwnd = 200
+    image_dc = MagicMock()
+    mem_dc = MagicMock()
+    mem_dc.GetSafeHdc.return_value = 222
+    bitmap = MagicMock()
+    bitmap.GetHandle.return_value = 999
+
+    fake_win32gui = MagicMock()
+    fake_win32gui.GetClientRect.return_value = (0, 0, 2, 1)
+    fake_win32gui.GetDC.return_value = 111
+    fake_win32ui = MagicMock()
+    fake_win32ui.CreateDCFromHandle.return_value = image_dc
+    image_dc.CreateCompatibleDC.return_value = mem_dc
+    fake_win32ui.CreateBitmap.return_value = bitmap
+    fake_ctypes = MagicMock()
+    fake_ctypes.windll.user32.PrintWindow.return_value = 0
+
+    monkeypatch.setattr(windows_utils, "win32gui", fake_win32gui)
+    monkeypatch.setattr(windows_utils, "win32ui", fake_win32ui)
+    monkeypatch.setattr(windows_utils, "ctypes", fake_ctypes)
+
+    with pytest.raises(RuntimeError, match="PrintWindow"):
+        windows_utils.screenshot_hwnd_print(hwnd)
+
+    mem_dc.DeleteDC.assert_called_once()
+    image_dc.DeleteDC.assert_called_once()
+    fake_win32gui.ReleaseDC.assert_called_once_with(hwnd, 111)
+    fake_win32gui.DeleteObject.assert_called_once_with(999)

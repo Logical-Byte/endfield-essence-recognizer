@@ -16,6 +16,7 @@ from endfield_essence_recognizer.core.window.windows_utils import (
 )
 from endfield_essence_recognizer.exceptions import (
     UnsupportedResolutionError,
+    WindowContentNotFoundError,
     WindowNotFoundError,
 )
 
@@ -213,6 +214,18 @@ def test_binding_does_not_switch_when_title_changes(bound_manager):
     mock_find.assert_called_once()
 
 
+def test_binding_does_not_switch_to_another_window(bound_manager):
+    """当前窗口失效时，即使另一个匹配窗口置顶，也不重新选择来源。"""
+    manager, window, mock_find = bound_manager
+
+    assert manager.target_exists is True
+    window.title = "Another Window"
+    mock_find.return_value = WindowBinding(window=make_window(TITLE), spec=SPEC)
+
+    assert manager.target_exists is False
+    mock_find.assert_called_once()
+
+
 def test_get_client_size(bound_manager):
     manager, window, _mock_find = bound_manager
     with patch(
@@ -234,6 +247,18 @@ def test_get_client_size_cloud_viewport(bound_cloud_manager):
         return_value=viewport,
     ):
         assert manager.get_client_size() == (1280, 720)
+
+
+def test_get_client_size_translates_missing_browser_viewport(bound_cloud_manager):
+    manager, _window, _mock_find = bound_cloud_manager
+    with (
+        patch(
+            "endfield_essence_recognizer.core.window.manager.get_browser_viewport",
+            side_effect=WindowContentNotFoundError("no viewport"),
+        ),
+        pytest.raises(WindowNotFoundError, match="no viewport"),
+    ):
+        manager.get_client_size()
 
 
 def test_get_client_size_no_window():

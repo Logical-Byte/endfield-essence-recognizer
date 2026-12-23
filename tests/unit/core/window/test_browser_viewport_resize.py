@@ -239,6 +239,21 @@ def test_move_into_work_area_clamps_position(monkeypatch):
     ]
 
 
+def test_move_into_work_area_raises_when_window_larger_than_work_area(monkeypatch):
+    monkeypatch.setattr(
+        browser.win32gui, "GetWindowRect", lambda _hwnd: (0, 0, 1400, 900)
+    )
+    monkeypatch.setattr(browser.win32api, "MonitorFromWindow", lambda *_args: 1)
+    monkeypatch.setattr(
+        browser.win32api,
+        "GetMonitorInfo",
+        lambda _monitor: {"Work": (0, 0, 1366, 768)},
+    )
+
+    with pytest.raises(UnsupportedResolutionError, match="超出显示器工作区"):
+        browser._move_into_work_area(100)
+
+
 def test_is_fullscreen_detects_popup_caption_and_f11_geometry(monkeypatch):
     monkeypatch.setattr(
         browser.win32gui,
@@ -298,6 +313,18 @@ def test_exit_fullscreen_holds_escape(monkeypatch):
 
     assert activate_calls == [100]
     assert hold_calls == [browser._FULLSCREEN_EXIT_HOLD_SECONDS]
+
+
+def test_exit_fullscreen_failure_reports_manual_instruction(monkeypatch):
+    ticks = iter([0.0, 1.0, 2.0])
+    monkeypatch.setattr(browser, "_is_fullscreen", lambda _hwnd: True)
+    monkeypatch.setattr(browser, "_activate_window", lambda _hwnd: None)
+    monkeypatch.setattr(browser, "_hold_escape", lambda _seconds: None)
+    monkeypatch.setattr(browser.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(browser.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(UnsupportedResolutionError, match="无法退出云·终末地浏览器全屏"):
+        browser._exit_fullscreen(100)
 
 
 def test_hold_escape_uses_scan_code_and_releases(monkeypatch):
