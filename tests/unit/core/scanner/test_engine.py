@@ -501,6 +501,52 @@ def test_scanner_engine_screenshot_count(
     assert image_source.screenshot.call_count == 3
 
 
+def test_draggable_scan_passes_snapshot_to_page_scans(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """翻页扫描调用单行/整页扫描时传入的是扫描开始时的同一配置快照。"""
+    setting = UserSetting(auto_page_flip=True, scan_click_delay_ms=777)
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    scan_page = MagicMock()
+    scan_row = MagicMock(return_value=False)
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(800, False), (100, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    assert mock_user_setting_manager.get_user_setting.call_count == 1
+    assert scan_page.called
+    assert scan_row.called
+    for call in scan_page.call_args_list:
+        assert call.args[1] is setting
+    for call in scan_row.call_args_list:
+        assert call.args[2] is setting
+
+
 @pytest.mark.parametrize(
     ("enabled", "expected_calls"),
     [
