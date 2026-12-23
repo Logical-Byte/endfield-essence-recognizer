@@ -11,14 +11,15 @@ export type ChangelogDialogMode = 'update' | 'history'
 
 const changelogEntries = ref<ChangelogEntry[]>([])
 const changelogLoaded = ref(false)
+const changelogError = ref<string | null>(null)
 const changelogDialogOpen = ref(false)
 const changelogDialogMode = ref<ChangelogDialogMode>('history')
 const changelogDialogEntries = ref<ChangelogEntry[]>([])
-let fetchPromise: Promise<void> | null = null
+let fetchPromise: Promise<boolean> | null = null
 let pendingSeenVersion: string | null = null
 
-async function fetchChangelog(): Promise<void> {
-  if (changelogLoaded.value) return
+async function fetchChangelog(): Promise<boolean> {
+  if (changelogLoaded.value) return true
   if (fetchPromise) return fetchPromise
   fetchPromise = (async () => {
     try {
@@ -29,8 +30,12 @@ async function fetchChangelog(): Promise<void> {
       const result = await response.json()
       changelogEntries.value = Array.isArray(result.entries) ? result.entries : []
       changelogLoaded.value = true
+      changelogError.value = null
+      return true
     } catch (error) {
       console.warn('读取更新日志失败', error)
+      changelogError.value = '读取更新日志失败，请重试'
+      return false
     } finally {
       fetchPromise = null
     }
@@ -75,8 +80,10 @@ async function checkForChangelogUpdate(): Promise<void> {
 }
 
 async function openChangelogHistory(): Promise<void> {
-  await fetchChangelog()
-  changelogDialogEntries.value = changelogEntries.value.filter((entry) => entry.version !== null)
+  const loaded = await fetchChangelog()
+  changelogDialogEntries.value = loaded
+    ? changelogEntries.value.filter((entry) => entry.version !== null)
+    : []
   changelogDialogMode.value = 'history'
   pendingSeenVersion = null
   changelogDialogOpen.value = true
@@ -94,6 +101,7 @@ function closeChangelogDialog(): void {
 export function __resetChangelogForTests(): void {
   changelogEntries.value = []
   changelogLoaded.value = false
+  changelogError.value = null
   changelogDialogOpen.value = false
   changelogDialogMode.value = 'history'
   changelogDialogEntries.value = []
@@ -104,6 +112,7 @@ export function __resetChangelogForTests(): void {
 export function useChangelog() {
   return {
     changelogLoaded,
+    changelogError,
     changelogDialogOpen,
     changelogDialogMode,
     changelogDialogEntries,

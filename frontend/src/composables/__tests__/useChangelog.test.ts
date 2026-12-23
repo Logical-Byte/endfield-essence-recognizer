@@ -123,6 +123,29 @@ describe('useChangelog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('打开历史时加载失败显示错误态且可重试', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error('backend unavailable'))
+      .mockImplementation((url: string) => {
+        if (url === '/api/changelog') return Promise.resolve(mockResponse({ entries }))
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { openChangelogHistory, changelogDialogOpen, changelogDialogEntries, changelogError } =
+      useChangelog()
+
+    await openChangelogHistory()
+
+    expect(changelogDialogOpen.value).toBe(true)
+    expect(changelogDialogEntries.value).toEqual([])
+    expect(changelogError.value).toBeTruthy()
+
+    await openChangelogHistory()
+
+    expect(changelogError.value).toBeNull()
+    expect(changelogDialogEntries.value).toHaveLength(2)
+  })
+
   it('打开历史日志时展示全部条目，且不改动已读版本', async () => {
     storage.set('changelogLastSeenVersion', JSON.stringify('1.5.0'))
     mockApi()

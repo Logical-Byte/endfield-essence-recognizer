@@ -13,7 +13,15 @@
         <v-btn aria-label="关闭" icon="mdi-close" variant="text" @click="closeChangelogDialog" />
       </v-card-title>
       <v-divider />
-      <v-card-text v-if="changelogDialogEntries.length === 0">
+      <v-card-text v-if="changelogError">
+        <v-alert type="error" variant="tonal">
+          {{ changelogError }}
+          <template #append>
+            <v-btn variant="text" @click="retryLoad">重试</v-btn>
+          </template>
+        </v-alert>
+      </v-card-text>
+      <v-card-text v-else-if="changelogDialogEntries.length === 0">
         <v-alert type="info" variant="tonal">暂无更新日志</v-alert>
       </v-card-text>
       <v-card-text v-else>
@@ -51,10 +59,20 @@
 <script lang="ts" setup>
 import { useChangelog } from '@/composables/useChangelog'
 
-const { changelogDialogOpen, changelogDialogMode, changelogDialogEntries, closeChangelogDialog } =
-  useChangelog()
+const {
+  changelogDialogOpen,
+  changelogDialogMode,
+  changelogDialogEntries,
+  changelogError,
+  closeChangelogDialog,
+  openChangelogHistory,
+} = useChangelog()
 
 function handleVisibilityChange(open: boolean): void {
   if (!open) closeChangelogDialog()
+}
+
+function retryLoad(): void {
+  void openChangelogHistory()
 }
 </script>
