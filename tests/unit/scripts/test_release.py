@@ -782,7 +782,10 @@ def test_execute_release_selects_remote_interactively(
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://user:secret@example.com/repo.git", "https://***@example.com/repo.git"),
+        (
+            "https://user:secret@example.com/repo.git",
+            "https://***@example.com/repo.git",
+        ),
         ("https://token@example.com/repo.git", "https://***@example.com/repo.git"),
         ("https://example.com/repo.git", "https://example.com/repo.git"),
         ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
