@@ -3,6 +3,11 @@ from collections.abc import Callable, Sequence
 from cv2.typing import MatLike
 
 from endfield_essence_recognizer.core.layout.base import Region
+from endfield_essence_recognizer.core.window.browser import (
+    CLOUD_VIEWPORT_HEIGHT,
+    CLOUD_VIEWPORT_WIDTH,
+    prepare_browser_viewport,
+)
 from endfield_essence_recognizer.core.window.spec import (
     GameWindowSpec,
     WindowContentKind,
@@ -20,9 +25,11 @@ from endfield_essence_recognizer.core.window.windows_utils import (
     window_matches_spec,
 )
 from endfield_essence_recognizer.exceptions import (
+    UnsupportedResolutionError,
     WindowContentNotFoundError,
     WindowNotFoundError,
 )
+from endfield_essence_recognizer.utils.log import logger
 
 
 def _coerce_spec(spec: GameWindowSpec | str) -> GameWindowSpec:
@@ -89,6 +96,25 @@ class WindowManager:
     def clear(self) -> None:
         """清空当前窗口绑定，使下一次访问重新选择来源。"""
         self._binding = None
+
+    def prepare_for_automation(self) -> None:
+        """任务开始前准备游戏窗口。
+
+        云·终末地浏览器窗口会被调整为 1280×720 的网页视口；原生 Windows
+        客户端保持用户当前设置。调整失败时抛出异常，调用方不应继续任务。
+        """
+        binding = self._require_binding()
+        if binding.spec.content_kind is not WindowContentKind.BROWSER_VIEWPORT:
+            return
+        try:
+            prepare_browser_viewport(
+                binding.window,
+                CLOUD_VIEWPORT_WIDTH,
+                CLOUD_VIEWPORT_HEIGHT,
+            )
+        except UnsupportedResolutionError as exc:
+            logger.error("准备云·终末地浏览器窗口失败: {}", exc)
+            raise
 
     @property
     def supported_titles(self) -> list[str]:

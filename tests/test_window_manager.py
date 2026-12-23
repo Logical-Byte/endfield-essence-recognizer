@@ -14,7 +14,11 @@ from endfield_essence_recognizer.core.window.windows_utils import (
     BrowserViewport,
     WindowBinding,
 )
-from endfield_essence_recognizer.exceptions import WindowNotFoundError
+from endfield_essence_recognizer.dependencies.window import prepare_game_window_manager
+from endfield_essence_recognizer.exceptions import (
+    UnsupportedResolutionError,
+    WindowNotFoundError,
+)
 
 TITLE = "Test Window"
 SPEC = GameWindowSpec(title=TITLE, label="Test Window")
@@ -164,6 +168,42 @@ def test_clear(bound_manager):
     manager.clear()
     assert manager.target_exists is True
     assert mock_find.call_count == 2
+
+
+def test_prepare_for_automation_resizes_cloud_viewport(bound_cloud_manager):
+    manager, window, _mock_find = bound_cloud_manager
+    with patch(
+        "endfield_essence_recognizer.core.window.manager.prepare_browser_viewport"
+    ) as mock_prepare:
+        manager.prepare_for_automation()
+    mock_prepare.assert_called_once_with(window, 1280, 720)
+
+
+def test_prepare_for_automation_keeps_native_window(bound_manager):
+    manager, _window, _mock_find = bound_manager
+    with patch(
+        "endfield_essence_recognizer.core.window.manager.prepare_browser_viewport"
+    ) as mock_prepare:
+        manager.prepare_for_automation()
+    mock_prepare.assert_not_called()
+
+
+def test_prepare_for_automation_reports_failure(bound_cloud_manager):
+    manager, _window, _mock_find = bound_cloud_manager
+    with (
+        patch(
+            "endfield_essence_recognizer.core.window.manager.prepare_browser_viewport",
+            side_effect=UnsupportedResolutionError("无法调整"),
+        ),
+        pytest.raises(UnsupportedResolutionError, match="无法调整"),
+    ):
+        manager.prepare_for_automation()
+
+
+def test_prepare_game_window_manager_calls_prepare():
+    manager = MagicMock()
+    assert prepare_game_window_manager(manager) is manager
+    manager.prepare_for_automation.assert_called_once()
 
 
 def test_binding_does_not_switch_when_title_changes(bound_manager):

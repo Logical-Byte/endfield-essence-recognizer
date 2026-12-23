@@ -25,6 +25,14 @@ def get_game_window_manager() -> WindowManager:
     return WindowManager(GAME_WINDOW_SPECS)
 
 
+def prepare_game_window_manager(
+    window_manager: WindowManager = Depends(get_game_window_manager),
+) -> WindowManager:
+    """在任务开始前准备游戏窗口（云浏览器视口调整为 1280×720）。"""
+    window_manager.prepare_for_automation()
+    return window_manager
+
+
 @lru_cache
 def get_webview_window_manager() -> WindowManager:
     """

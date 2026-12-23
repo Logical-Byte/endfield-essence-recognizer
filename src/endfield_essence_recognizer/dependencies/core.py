@@ -55,7 +55,17 @@ from .services import (
 from .settings import (
     get_user_setting_manager_dep,
 )
-from .window import get_game_window_manager
+from .window import get_game_window_manager, prepare_game_window_manager
+
+
+def _build_resolution_profile(window_manager: WindowManager) -> ResolutionProfile:
+    """根据窗口当前内容区尺寸构造分辨率布局配置。"""
+    w, h = window_manager.get_client_size()
+    source_label = window_manager.source_label
+    if source_label is not None:
+        logger.info("已连接游戏窗口: {} ({}x{})", source_label, w, h)
+    logical_w, logical_h, _ = compute_logical_size(w, h)
+    return build_resolution_profile(logical_w, logical_h)
 
 
 def get_resolution_profile_dep(
@@ -68,12 +78,14 @@ def get_resolution_profile_dep(
         WindowNotFoundError: If the target window is not found.
         ValueError: If the screen width or height is not a positive integer.
     """
-    w, h = window_manager.get_client_size()
-    source_label = window_manager.source_label
-    if source_label is not None:
-        logger.info("已连接游戏窗口: {} ({}x{})", source_label, w, h)
-    logical_w, logical_h, _ = compute_logical_size(w, h)
-    return build_resolution_profile(logical_w, logical_h)
+    return _build_resolution_profile(window_manager)
+
+
+def get_automation_resolution_profile_dep(
+    window_manager: WindowManager = Depends(prepare_game_window_manager),
+) -> ResolutionProfile:
+    """任务开始前先准备云游戏视口，再取布局配置。"""
+    return _build_resolution_profile(window_manager)
 
 
 def get_resolution_profile() -> ResolutionProfile:
@@ -116,9 +128,9 @@ def get_scanner_context_dep(
 
 def get_scanner_engine_dep(
     ctx: ScannerContext = Depends(get_scanner_context_dep),
-    window_manager: WindowManager = Depends(get_game_window_manager),
+    window_manager: WindowManager = Depends(prepare_game_window_manager),
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
+    profile: ResolutionProfile = Depends(get_automation_resolution_profile_dep),
 ) -> ScannerEngine:
     """
     Get a ScannerEngine instance with scaling middleware.
@@ -151,9 +163,9 @@ def get_scanner_engine_dep(
 
 def get_one_time_recognition_engine_dep(
     ctx: ScannerContext = Depends(get_scanner_context_dep),
-    window_manager: WindowManager = Depends(get_game_window_manager),
+    window_manager: WindowManager = Depends(prepare_game_window_manager),
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
+    profile: ResolutionProfile = Depends(get_automation_resolution_profile_dep),
 ) -> OneTimeRecognitionEngine:
     """
     Get a OneTimeRecognitionEngine instance with scaling middleware.
@@ -170,8 +182,8 @@ def get_one_time_recognition_engine_dep(
 
 
 def get_delivery_claimer_engine_dep(
-    window_manager: WindowManager = Depends(get_game_window_manager),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
+    window_manager: WindowManager = Depends(prepare_game_window_manager),
+    profile: ResolutionProfile = Depends(get_automation_resolution_profile_dep),
     delivery_scene_recognizer: DeliverySceneRecognizer = Depends(
         get_delivery_scene_recognizer_dep
     ),
