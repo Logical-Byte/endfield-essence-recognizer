@@ -11,6 +11,10 @@ jobs:
     permissions:
       contents: write
 
+    # Windows runner 的 Python 默认使用 cp1252，统一使用 UTF-8 输出中文日志。
+    env:
+      PYTHONIOENCODING: utf-8
+
     strategy:
       matrix:
         os: [windows]
@@ -160,8 +164,6 @@ jobs:
         id: generate_incremental
         if: steps.previous_release.outputs.has_previous == 'true'
         shell: pwsh
-        env:
-          PYTHONIOENCODING: utf-8
         run: |
           # Read actual version from old manifest (tag version may differ)
           $oldManifestPath = "${{ steps.extract_previous.outputs.old_dist_dir }}/_internal/manifest.json"
