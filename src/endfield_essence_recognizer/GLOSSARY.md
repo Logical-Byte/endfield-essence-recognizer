@@ -206,16 +206,18 @@
 
 | 模式 | 高等级判定语义 |
 | --- | --- |
-| `ANY`（“或”，高等级默认） | 任意一个识别到且类型已知的词条达到其类型阈值即可 |
+| `ANY`（“或”，高等级默认） | 任意一个识别到且类型已知的词条达到其类型阈值即可；开启 `*_any_require_all_stat_types` 后还要求三种语义类型齐备 |
 | `ALL`（“和”） | 三种语义类型必须齐备；每一行都达到各自阈值（按 `_has_all_stat_types` 额外校验，重复类型不能顶替缺失类型） |
 | `ONLY`（“仅”） | 只检查 `*_only_check_*` 勾选的类型；勾选即要求存在，整行未识别/类型缺失直接不达标。同一类型有多个词条时，`*_only_require_all_entries=False` 表示任一达标，`True` 表示全部达标 |
-| `SUM`（三项相加） | 先按 `*_sum_mode` 折算，再与对应阈值比较；未识别类型（`stat_type is None`）的词条不参与 |
+| `SUM`（三项相加） | 先按 `*_sum_mode` 折算，再与对应阈值比较；未识别类型（`stat_type is None`）的词条不参与；开启 `*_sum_require_all_stat_types` 后还要求三种语义类型齐备 |
 
 “三项相加”的 `SumMode`：
 
 - `LEVEL`（默认）：等级直接相加；缺失等级计 0；阈值 `*_sum_threshold`（默认 6，范围 3–18）。
 - `WEIGHTED`：按升级难度加权；缺失等级按 1 级（权重 0）；阈值 `*_sum_weighted_threshold`（默认 12，最大 216）。
 - `GREASE`：按升到该等级累计消耗的冷却脂；缺失等级按 1 级（0 分）；阈值 `*_sum_grease_threshold`（默认 180，最大 2730）。
+
+`ANY` 与 `SUM` 各有一个独立的类型齐全开关（`high_level_treasure_any_require_all_stat_types` / `high_level_treasure_sum_require_all_stat_types`，默认均关闭；非无瑕独立设置下对应 `non_five_star_high_level_*` 字段）。关闭时保持原有判定；开启后先要求基础/附加/技能三种语义类型都出现（`_has_all_stat_types`），再分别执行任一达标、累加达阈值。该口径只看类型是否出现，不要求三项等级都识别出来。
 
 `SUM` 的两个边界：阈值 0 时，只有三行都**完整识别**（stat、类型、等级均非 None）才可能命中，避免把部分识别误当“三项全 +1”；`ONLY` 的勾选标志只对 `ONLY` 生效，`ANY/ALL/SUM` 忽略这些标志。
 
@@ -529,8 +531,10 @@
 | `high_level_treasure_sum_mode` | `level` | 三项相加折算：`level`/`weighted`/`grease`；对应阈值字段分别取 `*_sum_threshold`（6）、`*_sum_weighted_threshold`（12）、`*_sum_grease_threshold`（180） |
 | `high_level_treasure_only_check_*` | `true` / `true` / `true` | 仅 `ONLY` 模式生效；勾选即要求该类型存在 |
 | `high_level_treasure_only_require_all_entries` | `false` | 仅 `ONLY` 模式且同类型多词条时，是否要求该类型全部达标 |
+| `high_level_treasure_any_require_all_stat_types` | `false` | `ANY` 模式是否要求三种语义类型齐全；与 `SUM` 开关相互独立 |
+| `high_level_treasure_sum_require_all_stat_types` | `false` | `SUM` 模式是否要求三种语义类型齐全；与 `ANY` 开关相互独立 |
 | `non_five_star_separate_high_level_settings` | `false` | 为 `HIGH_LEVEL_ONLY` 启用独立的非无瑕高等级阈值/模式/开关；为真时不要求全局 `high_level_treasure_enabled` |
-| `non_five_star_high_level_*` | 与全局同档默认 | 仅在独立设置开启且 `non_five_star_behavior=high_level_only` 时生效；字段完整包括阈值、模式、sum、only 勾选与严格开关 |
+| `non_five_star_high_level_*` | 与全局同档默认 | 仅在独立设置开启且 `non_five_star_behavior=high_level_only` 时生效；字段完整包括阈值、模式、sum、`ANY/SUM` 类型齐全开关、only 勾选与严格开关 |
 | `same_type_treasure_limit_enabled` | `true` | 同类型数量上限总开关；关闭后仍按武器分配/留大弃小，但不因上限拒绝 |
 | `same_type_treasure_limit` | `1` | 每类上限（含 profile 已保存条目）；上限开启时超过则 `LIMIT` 拒绝 |
 | `same_type_group_mode` | `by_weapon` | 默认按武器；`by_stat` 按属性组合共享计数 |
