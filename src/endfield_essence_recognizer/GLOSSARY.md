@@ -383,7 +383,7 @@
 ### 6.1 物理坐标、逻辑坐标与 1080p 基准
 
 - **物理坐标**：游戏内容区的像素坐标。原生 Windows 客户端取整个**客户区**（不含标题栏/边框）；云·终末地取 Chromium 的 `Chrome_RenderWidgetHostHWND` 子窗口，即当前标签页的**网页视口**（不含标签栏、地址栏和书签栏）。`WindowManager.get_client_size` 在原生模式返回客户区尺寸、在云模式返回视口尺寸；原生截图用 `win32ui` 对客户区做 BitBlt，云模式用 `PrintWindow` 直接捕获视口子窗口；点击/拖动仍由 `pyautogui` 以屏幕坐标执行，先按窗口客户区原点、再按视口偏移换算。`core/window/windows_utils.py` 负责这些。
-- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含且排除「官方网站」，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
+- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
 - **云·终末地任务准备**：扫描、单次识别、自动抢单的引擎工厂（`get_*_engine_factory_dep`）返回延迟构造器；只有 `ScannerService` 确认真正启动任务时才调用构造器，先调用 `WindowManager.prepare_for_automation`，再计算分辨率 profile 并构造引擎。准备会把云浏览器网页视口调整为 **1280×720**：先恢复最小化/最大化窗口，全屏时激活并长按带扫描码的 `Esc` 退出，再按实测边距循环调整客户区，并把窗口移回显示器工作区。停止扫描、重复触发、运行中的单次识别以及监控 `/screenshot` 与普通截图保存都不触发调整。调整失败抛 `UnsupportedResolutionError`，任务不会在错误尺寸下继续。`core/window/browser.py` 负责这些。
 - **逻辑坐标**：缩放适配后的坐标。`ScalingImageSource` 先截物理全帧，再缩放到逻辑尺寸；所有布局 ROI、网格点击坐标、拖拽/滚动条检测位置、`ResolutionProfile.RESOLUTION` 都在逻辑坐标中。`ScalingWindowActions` 把逻辑点击/拖动换回物理坐标；`progressive_drag` 的入参与返回值在逻辑像素，内部换算物理步长，再把实际距离换回逻辑。
 - **缩放公式**（`core/window/scaling.py::compute_logical_size`）：

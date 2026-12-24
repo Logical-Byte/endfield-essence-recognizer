@@ -26,7 +26,7 @@ def _fake_window(hwnd: int, title: str) -> MagicMock:
 
 
 def test_window_matches_spec_title_and_class(monkeypatch):
-    class_names = {1: "UnityWndClass", 2: "Chrome_WidgetWin_1"}
+    class_names = {1: "UnityWndClass", 2: "Chrome_WidgetWin_1", 3: "Chrome_WidgetWin_1"}
     monkeypatch.setattr(
         windows_utils.win32gui,
         "GetClassName",
@@ -42,7 +42,8 @@ def test_window_matches_spec_title_and_class(monkeypatch):
         _fake_window(1, "Endfield - Extra"), NATIVE_GAME_WINDOW_SPEC
     )
     assert not windows_utils.window_matches_spec(native, CLOUD_GAME_WINDOW_SPEC)
-    assert not windows_utils.window_matches_spec(
+    # 云游戏入口页面标题本身含「官方网站」，必须仍能识别为云游戏窗口。
+    assert windows_utils.window_matches_spec(
         _fake_window(3, "《云·终末地》官方网站 - Google Chrome"),
         CLOUD_GAME_WINDOW_SPEC,
     )
