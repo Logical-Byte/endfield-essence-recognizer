@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -9,9 +10,9 @@ from endfield_essence_recognizer.core.scanner.engine import (
     ScannerEngine,
 )
 from endfield_essence_recognizer.dependencies import (
-    get_delivery_claimer_engine_dep,
-    get_one_time_recognition_engine_dep,
-    get_scanner_engine_dep,
+    get_delivery_claimer_engine_factory_dep,
+    get_one_time_recognition_engine_factory_dep,
+    get_scanner_engine_factory_dep,
     get_scanner_service,
     require_game_or_webview_is_active,
     require_game_window_exists,
@@ -38,10 +39,12 @@ class ToggleScanningRequest(BaseModel):
     ],
 )
 async def recognize_once(
-    engine: OneTimeRecognitionEngine = Depends(get_one_time_recognition_engine_dep),
+    engine_factory: Callable[[], OneTimeRecognitionEngine] = Depends(
+        get_one_time_recognition_engine_factory_dep
+    ),
     scanner_service: ScannerService = Depends(get_scanner_service),
 ) -> None:
-    await asyncio.to_thread(scanner_service.start_scan, lambda: engine)
+    await asyncio.to_thread(scanner_service.start_scan, engine_factory)
 
 
 @router.post(
@@ -52,10 +55,12 @@ async def recognize_once(
     ],
 )
 async def start_scanning(
-    scanner: ScannerEngine = Depends(get_scanner_engine_dep),
+    scanner_factory: Callable[[], ScannerEngine] = Depends(
+        get_scanner_engine_factory_dep
+    ),
     scanner_service: ScannerService = Depends(get_scanner_service),
 ) -> None:
-    await asyncio.to_thread(scanner_service.toggle_scan, lambda: scanner)
+    await asyncio.to_thread(scanner_service.toggle_scan, scanner_factory)
 
 
 @router.post(
@@ -68,19 +73,23 @@ async def start_scanning(
 async def toggle_scanning(
     request: ToggleScanningRequest,
     scanner_service: ScannerService = Depends(get_scanner_service),
-    essence_engine: ScannerEngine = Depends(get_scanner_engine_dep),
-    delivery_engine: AutomationEngine = Depends(get_delivery_claimer_engine_dep),
+    essence_factory: Callable[[], ScannerEngine] = Depends(
+        get_scanner_engine_factory_dep
+    ),
+    delivery_factory: Callable[[], AutomationEngine] = Depends(
+        get_delivery_claimer_engine_factory_dep
+    ),
 ) -> None:
-    def get_engine() -> AutomationEngine:
+    def get_engine_factory() -> Callable[[], AutomationEngine]:
         match request.task_type:
             case TaskType.ESSENCE:
-                return essence_engine
+                return essence_factory
             case TaskType.DELIVERY_CLAIM:
-                return delivery_engine
+                return delivery_factory
             case _:
                 raise ValueError(f"Unsupported task type: {request.task_type}")
 
-    await asyncio.to_thread(scanner_service.toggle_scan, get_engine)
+    await asyncio.to_thread(scanner_service.toggle_scan, get_engine_factory())
 
 
 @router.get("/weapon_essence_counts")

@@ -5,6 +5,8 @@ from pathlib import Path
 import cv2
 
 from endfield_essence_recognizer.core.layout.base import (
+    Point,
+    Region,
     ResolutionProfile,
 )
 from endfield_essence_recognizer.core.window import WindowManager
@@ -18,6 +20,22 @@ from endfield_essence_recognizer.utils.image import (
     save_image,
 )
 from endfield_essence_recognizer.utils.log import logger
+
+
+def _scale_region_to_image(
+    region: Region,
+    logical_size: tuple[int, int],
+    image_size: tuple[int, int],
+) -> Region:
+    """把逻辑坐标下的区域按比例换算到实际截图尺寸。"""
+    logical_width, logical_height = logical_size
+    image_width, image_height = image_size
+    scale_x = image_width / logical_width
+    scale_y = image_height / logical_height
+    return Region(
+        Point(round(region.x0 * scale_x), round(region.y0 * scale_y)),
+        Point(round(region.x1 * scale_x), round(region.y1 * scale_y)),
+    )
 
 
 class ScreenshotService:
@@ -103,8 +121,24 @@ class ScreenshotService:
             logger.debug(
                 "[ScreenshotService] Applying post-processing to the screenshot."
             )
-            mask_region(image, resolution_profile.MASK_ESSENCE_REGION_UID)
-            mask_region(image, resolution_profile.MASK_ESSENCE_REGION_CURRENCY)
+            logical_size = resolution_profile.RESOLUTION
+            image_size = (width, height)
+            mask_region(
+                image,
+                _scale_region_to_image(
+                    resolution_profile.MASK_ESSENCE_REGION_UID,
+                    logical_size,
+                    image_size,
+                ),
+            )
+            mask_region(
+                image,
+                _scale_region_to_image(
+                    resolution_profile.MASK_ESSENCE_REGION_CURRENCY,
+                    logical_size,
+                    image_size,
+                ),
+            )
 
         # Generate filename
         timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")

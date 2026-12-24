@@ -1,10 +1,12 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from endfield_essence_recognizer.core.layout.res_1080p import Resolution1080p
 from endfield_essence_recognizer.dependencies import (
+    get_game_window_manager,
     get_resolution_profile_dep,
     get_screenshot_service,
     get_screenshots_dir_dep,
@@ -86,6 +88,36 @@ def test_take_and_save_screenshot_success(client, mock_screenshot_service, tmp_p
     assert data["success"] is True
     assert data["file_name"] == "Endfield_mock.png"
     assert data["file_path"] == mock_path
+
+
+def test_take_and_save_screenshot_uses_request_window_manager(tmp_path):
+    manager = MagicMock()
+    manager.target_exists = True
+    manager.target_is_active = True
+    manager.get_client_size.return_value = (1920, 1080)
+    manager.source_label = "Test Window"
+    manager.screenshot.return_value = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    app.dependency_overrides[get_game_window_manager] = lambda: manager
+    app.dependency_overrides[get_screenshots_dir_dep] = lambda: tmp_path
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/take_and_save_screenshot",
+                json={
+                    "should_focus": False,
+                    "post_process": True,
+                    "title": "SameManager",
+                    "format": "png",
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    manager.screenshot.assert_called_once()
+    manager.get_client_size.assert_called_once()
 
 
 def test_take_and_save_screenshot_error(client, mock_screenshot_service):

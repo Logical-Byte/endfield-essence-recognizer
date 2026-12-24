@@ -1,9 +1,19 @@
 from .manager import WindowManager
-
-SUPPORTED_WINDOW_TITLES = ["Endfield"]
-"""List of window titles that the application supports interacting with."""
+from .spec import (
+    CLOUD_GAME_WINDOW_SPEC,
+    GAME_WINDOW_SPECS,
+    NATIVE_GAME_WINDOW_SPEC,
+    GameWindowSpec,
+    WindowContentKind,
+    WindowTitleMatch,
+)
 
 __all__ = [
-    "SUPPORTED_WINDOW_TITLES",
+    "CLOUD_GAME_WINDOW_SPEC",
+    "GAME_WINDOW_SPECS",
+    "NATIVE_GAME_WINDOW_SPEC",
+    "GameWindowSpec",
+    "WindowContentKind",
     "WindowManager",
+    "WindowTitleMatch",
 ]

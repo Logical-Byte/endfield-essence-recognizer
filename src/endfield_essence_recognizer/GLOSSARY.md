@@ -382,7 +382,9 @@
 
 ### 6.1 物理坐标、逻辑坐标与 1080p 基准
 
-- **物理坐标**：游戏窗口**客户区**（不含标题栏/边框）的像素坐标。`WindowManager.get_client_size` 来自 Win32 `GetClientRect`；截图用 `win32ui` 对客户区做 BitBlt；点击/拖动由 `pyautogui` 以屏幕坐标执行，再通过客户区原点换算。`core/window/windows_utils.py` 负责这些。
+- **物理坐标**：游戏内容区的像素坐标。原生 Windows 客户端取整个**客户区**（不含标题栏/边框）；云·终末地取 Chromium 的 `Chrome_RenderWidgetHostHWND` 子窗口，即当前标签页的**网页视口**（不含标签栏、地址栏和书签栏）。`WindowManager.get_client_size` 在原生模式返回客户区尺寸、在云模式返回视口尺寸；原生截图用 `win32ui` 对客户区做 BitBlt，云模式用 `PrintWindow` 直接捕获视口子窗口；点击/拖动仍由 `pyautogui` 以屏幕坐标执行，先按窗口客户区原点、再按视口偏移换算。`core/window/windows_utils.py` 负责这些。
+- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含且排除「官方网站」，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
+- **云·终末地任务准备**：扫描、单次识别、自动抢单的引擎工厂（`get_*_engine_factory_dep`）返回延迟构造器；只有 `ScannerService` 确认真正启动任务时才调用构造器，先调用 `WindowManager.prepare_for_automation`，再计算分辨率 profile 并构造引擎。准备会把云浏览器网页视口调整为 **1280×720**：先恢复最小化/最大化窗口，全屏时激活并长按带扫描码的 `Esc` 退出，再按实测边距循环调整客户区，并把窗口移回显示器工作区。停止扫描、重复触发、运行中的单次识别以及监控 `/screenshot` 与普通截图保存都不触发调整。调整失败抛 `UnsupportedResolutionError`，任务不会在错误尺寸下继续。`core/window/browser.py` 负责这些。
 - **逻辑坐标**：缩放适配后的坐标。`ScalingImageSource` 先截物理全帧，再缩放到逻辑尺寸；所有布局 ROI、网格点击坐标、拖拽/滚动条检测位置、`ResolutionProfile.RESOLUTION` 都在逻辑坐标中。`ScalingWindowActions` 把逻辑点击/拖动换回物理坐标；`progressive_drag` 的入参与返回值在逻辑像素，内部换算物理步长，再把实际距离换回逻辑。
 - **缩放公式**（`core/window/scaling.py::compute_logical_size`）：
   - 宽高比 ≥ 16:9（宽屏/标准）：按高度缩到 **1080**，逻辑宽 ≥ 1920；
@@ -396,11 +398,11 @@
   - 拖动起止点 Y 按逻辑高度比例缩放；滚动条检测点用右/下/上恒定边距，不按高度比例缩放（避免窄比例下误触卡片）。
 - **`Resolution1080p` 与 `DynamicResolutionProfile` 的当前差异**：`dynamic.py` 的 docstring 称“在 16:9（1920×1080）下所有坐标与 `Resolution1080p` 完全一致”，但按当前常量实际计算并非如此：`DynamicResolutionProfile(1920,1080)` 的网格首点约为 `(124, 202)`，而 `Resolution1080p` 为 `(128, 196)`，整列/整行坐标也有偏移；右侧面板与拖动等仍一致。生产使用动态 profile，因此运行时以动态计算为准。这是 docstring 与常量不同步，见第 9.2 节。
 - **DPI**：当前仓库没有 DPI 感知设置、DPI 查询或 DPI 换算；上述“物理”仅指 Win32/`pyautogui` 看到的像素。Windows 显示缩放是否会改变这些坐标、以及是否影响截图/点击，**代码没有建模，属于待确认的实机事项**。
-- **运行中缩放窗口**：`ScalingImageSource` 在创建时缓存物理尺寸/缩放因子，`ScalingWindowActions` 也用同一 scale；`ResolutionProfile` 同样按创建时窗口计算。`check_scene` 比较的是 `image_source.get_client_size()` 与 `profile.RESOLUTION`，前者返回缓存逻辑尺寸；因此如果 profile 与 source 在构造时就来自不同窗口尺寸，会警告“请避免在运行时调整窗口大小”并返回 `False`；但同一轮创建后再调整窗口，缓存不会自动更新，截图仍缩放到旧逻辑尺寸、点击仍按旧 scale 映射，`check_scene` 无法实时发现。请避免运行中调整窗口大小。`ScannerEngine` 启动时会 `restore/activate/show`，注意最大化的窗口会被还原。
+- **运行中缩放窗口**：`ScalingImageSource` 在创建时缓存物理尺寸/缩放因子，`ScalingWindowActions` 也用同一 scale；`ResolutionProfile` 同样按创建时窗口计算。`check_scene` 比较的是 `image_source.get_client_size()` 与 `profile.RESOLUTION`，前者返回缓存逻辑尺寸；因此如果 profile 与 source 在构造时就来自不同窗口尺寸，会警告“请避免在运行时调整窗口大小”并返回 `False`；但同一轮创建后再调整窗口，缓存不会自动更新，截图仍缩放到旧逻辑尺寸、点击仍按旧 scale 映射，`check_scene` 无法实时发现。请避免运行中调整窗口大小。`ScannerEngine` 启动时会 `restore/activate/show`；原生客户端最大化时会被还原，云浏览器窗口在引擎启动时只恢复最小化、不会取消最大化（任务开始前的 `prepare_for_automation` 已完成视口调整）。
 
 ### 6.2 自动翻页与扫描循环
 
-- `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_dep` 在开启时选 `DraggableScannerEngine`，关闭时选基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
+- `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_factory_dep` 在真正启动时按该开关选 `DraggableScannerEngine` 或基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
 - 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
 - **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
@@ -653,6 +655,6 @@
 | 统计口径 | `core/scanner/engine.py::_log_scan_summary`、`_get_display_essence_counts`；`core/scanner/claimer.py::ClaimContext.get_group_scanned_counts` |
 | 物理/逻辑坐标、缩放与适配器 | `core/window/scaling.py`（`compute_logical_size`、`ScalingImageSource`、`ScalingWindowActions`、`create_scaling_wrappers`）；`core/window/windows_utils.py`、`manager.py`、`adapter.py` |
 | 1080p 基准与动态布局 | `core/layout/res_1080p.py::Resolution1080p`、`dynamic.py::DynamicResolutionProfile`、`factory.py::build_resolution_profile`、`base.py::ResolutionProfile` |
-| 引擎选择（自动翻页/单次识别） | `dependencies/core.py::get_scanner_engine_dep`、`get_one_time_recognition_engine_dep` |
+| 引擎选择（自动翻页/单次识别） | `dependencies/core.py::get_scanner_engine_factory_dep`、`get_one_time_recognition_engine_factory_dep`、`get_delivery_claimer_engine_factory_dep` |
 | 扫描完成同步与线程生命周期 | `services/scanner_service.py::ScannerService`、`_on_scan_complete`、`_sync_to_treasure_matrix`；API 入口 `api/routes/scanner.py` |
 | 相关测试 | `tests/unit/core/scanner/`（`test_classifier.py`、`test_claimer.py`、`test_log_builder.py`、`test_engine.py`、`test_cleanup.py`）、`tests/unit/test_skip_marker_detection.py`、`tests/unit/recognition/`、`tests/unit/core/layout/test_dynamic.py` |
