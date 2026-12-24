@@ -7,13 +7,13 @@ export const SCAN_CLICK_DELAY_MAX_MS = 5000
 export const SCAN_CLICK_DELAY_DEBOUNCE_MS = 500
 
 /**
- * 设置页「点击基质后的等待时间」输入状态。
+ * 单个「点击基质后的等待时间」输入状态。
  *
  * 输入框里的值（input）与已提交、参与整份配置自动保存的值（value）分开：
  * 手动输入按防抖提交，失焦/按钮立即提交；非法输入回退到已提交值，越界值
  * 收敛到允许范围。
  */
-export function useScanClickDelay() {
+function createClickDelayField() {
   /** 输入框里正在编辑的值，可能尚未提交 */
   const input = ref<number | string>(SCAN_CLICK_DELAY_DEFAULT_MS)
   /** 已提交、参与自动保存的值 */
@@ -106,4 +106,40 @@ export function useScanClickDelay() {
     hasPending,
     dispose,
   }
+}
+
+/**
+ * 设置页「点击基质后的等待时间」输入状态。
+ *
+ * Windows 客户端与云·终末地浏览器各维护一份独立状态，保存时一起提交；
+ * 离开页面或关闭窗口时任一字段有等待中的输入都需要补提交。
+ */
+export function useScanClickDelay() {
+  const windows = createClickDelayField()
+  const cloud = createClickDelayField()
+
+  function load(windowsRaw: number | null | undefined, cloudRaw: number | null | undefined): void {
+    windows.load(windowsRaw)
+    cloud.load(cloudRaw)
+  }
+
+  /** 提交任一字段防抖中尚未落盘的值，有变化返回 true。 */
+  function flushPending(): boolean {
+    const windowsChanged = windows.flushPending()
+    const cloudChanged = cloud.flushPending()
+    return windowsChanged || cloudChanged
+  }
+
+  /** 任一字段是否有防抖中尚未提交的输入。 */
+  function hasPending(): boolean {
+    return windows.hasPending() || cloud.hasPending()
+  }
+
+  /** 丢弃任一字段防抖中尚未提交的输入。 */
+  function dispose(): void {
+    windows.dispose()
+    cloud.dispose()
+  }
+
+  return { windows, cloud, load, flushPending, hasPending, dispose }
 }

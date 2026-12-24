@@ -859,15 +859,20 @@
 
           <h2>点击基质后的等待时间</h2>
           <v-alert border="start" class="mb-4" type="info" variant="tonal">
-            点击基质后等待信息面板加载，再截图识别。网络不佳或电脑性能受限导致识别错位时，可适当调大；默认
-            300 毫秒，范围 {{ SCAN_CLICK_DELAY_MIN_MS }}~{{ SCAN_CLICK_DELAY_MAX_MS }} 毫秒。
-            修改后从下一次扫描开始生效。
+            <div>点击基质后等待信息面板加载，再截图识别。</div>
+            <div>
+              Windows
+              客户端与云·终末地浏览器分别配置；网络不佳或电脑性能受限导致识别错位时，可适当调大。
+            </div>
+            <div>{{ scanClickDelayHint }}</div>
           </v-alert>
+
+          <h3 class="text-subtitle-1 mb-2">Windows 客户端</h3>
           <v-row align="center">
             <v-col cols="12">
               <div class="d-flex align-center flex-wrap ga-2">
-                <v-btn variant="tonal" @click="adjustScanClickDelay(-100)">-100</v-btn>
-                <v-btn variant="tonal" @click="adjustScanClickDelay(-50)">-50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(-100)">-100</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(-50)">-50</v-btn>
                 <v-text-field
                   class="mx-2"
                   density="compact"
@@ -875,17 +880,45 @@
                   label="当前值（可手动修改）"
                   :max="SCAN_CLICK_DELAY_MAX_MS"
                   :min="SCAN_CLICK_DELAY_MIN_MS"
-                  :model-value="scanClickDelayInput"
+                  :model-value="scanClickDelayWindowsInput"
                   style="max-width: 220px"
                   suffix="ms"
                   type="number"
                   variant="outlined"
-                  @blur="commitScanClickDelay()"
-                  @update:model-value="onScanClickDelayInput"
+                  @blur="commitScanClickDelayWindows()"
+                  @update:model-value="onScanClickDelayWindowsInput"
                 />
-                <v-btn variant="tonal" @click="adjustScanClickDelay(50)">+50</v-btn>
-                <v-btn variant="tonal" @click="adjustScanClickDelay(100)">+100</v-btn>
-                <v-btn variant="text" @click="resetScanClickDelay">恢复默认</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(50)">+50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(100)">+100</v-btn>
+                <v-btn variant="text" @click="resetScanClickDelayWindows">恢复默认</v-btn>
+              </div>
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 mt-4 mb-2">云·终末地浏览器</h3>
+          <v-row align="center">
+            <v-col cols="12">
+              <div class="d-flex align-center flex-wrap ga-2">
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(-100)">-100</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(-50)">-50</v-btn>
+                <v-text-field
+                  class="mx-2"
+                  density="compact"
+                  hide-details
+                  label="当前值（可手动修改）"
+                  :max="SCAN_CLICK_DELAY_MAX_MS"
+                  :min="SCAN_CLICK_DELAY_MIN_MS"
+                  :model-value="scanClickDelayCloudInput"
+                  style="max-width: 220px"
+                  suffix="ms"
+                  type="number"
+                  variant="outlined"
+                  @blur="commitScanClickDelayCloud()"
+                  @update:model-value="onScanClickDelayCloudInput"
+                />
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(50)">+50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(100)">+100</v-btn>
+                <v-btn variant="text" @click="resetScanClickDelayCloud">恢复默认</v-btn>
               </div>
             </v-col>
           </v-row>
@@ -1406,6 +1439,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
 import {
+  SCAN_CLICK_DELAY_DEFAULT_MS,
   SCAN_CLICK_DELAY_MAX_MS,
   SCAN_CLICK_DELAY_MIN_MS,
   useScanClickDelay,
@@ -1487,17 +1521,29 @@ type TreasureMatchMode = 'only' | 'all' | 'any' | 'sum'
 type SumMode = 'level' | 'weighted' | 'grease'
 
 const {
-  input: scanClickDelayInput,
-  value: scanClickDelayMs,
+  windows: {
+    input: scanClickDelayWindowsInput,
+    value: scanClickDelayWindowsMs,
+    commit: commitScanClickDelayWindows,
+    onInput: onScanClickDelayWindowsInput,
+    adjust: adjustScanClickDelayWindows,
+    reset: resetScanClickDelayWindows,
+  },
+  cloud: {
+    input: scanClickDelayCloudInput,
+    value: scanClickDelayCloudMs,
+    commit: commitScanClickDelayCloud,
+    onInput: onScanClickDelayCloudInput,
+    adjust: adjustScanClickDelayCloud,
+    reset: resetScanClickDelayCloud,
+  },
   load: loadScanClickDelay,
-  commit: commitScanClickDelay,
-  onInput: onScanClickDelayInput,
-  adjust: adjustScanClickDelay,
-  reset: resetScanClickDelay,
   flushPending: flushScanClickDelay,
   hasPending: hasPendingScanClickDelay,
   dispose: disposeScanClickDelay,
 } = useScanClickDelay()
+
+const scanClickDelayHint = `默认 ${SCAN_CLICK_DELAY_DEFAULT_MS} 毫秒，范围 ${SCAN_CLICK_DELAY_MIN_MS}~${SCAN_CLICK_DELAY_MAX_MS} 毫秒，修改后从下一次扫描开始生效。`
 
 /** 配置是否已成功加载；未加载完成时不得把默认值整份写回后端。 */
 let configLoaded = false
@@ -1847,7 +1893,8 @@ const config = computed(() => {
     non_five_star_behavior: nonFiveStarBehavior.value,
     auto_page_flip: autoPageFlip.value,
     fix_grid_row_offset_after_page_flip: fixGridRowOffsetAfterPageFlip.value,
-    scan_click_delay_ms: scanClickDelayMs.value,
+    scan_click_delay_ms_windows: scanClickDelayWindowsMs.value,
+    scan_click_delay_ms_cloud: scanClickDelayCloudMs.value,
     skip_locked_essence: skipLockedEssence.value,
     skip_deprecated_essence: skipDeprecatedEssence.value,
     // window_last_* 由程序在退出时写入，客户端不提交，避免用加载时的旧值覆盖新尺寸
@@ -1944,7 +1991,8 @@ async function getConfig() {
     non_five_star_behavior,
     auto_page_flip,
     fix_grid_row_offset_after_page_flip,
-    scan_click_delay_ms,
+    scan_click_delay_ms_windows,
+    scan_click_delay_ms_cloud,
     skip_locked_essence,
     skip_deprecated_essence,
     window_size_mode,
@@ -2010,7 +2058,7 @@ async function getConfig() {
   nonFiveStarBehavior.value = non_five_star_behavior || 'process'
   autoPageFlip.value = auto_page_flip !== undefined ? auto_page_flip : true
   fixGridRowOffsetAfterPageFlip.value = fix_grid_row_offset_after_page_flip !== false
-  loadScanClickDelay(scan_click_delay_ms)
+  loadScanClickDelay(scan_click_delay_ms_windows, scan_click_delay_ms_cloud)
   skipLockedEssence.value = skip_locked_essence === true
   skipDeprecatedEssence.value = skip_deprecated_essence === true
   windowSizeMode.value =
