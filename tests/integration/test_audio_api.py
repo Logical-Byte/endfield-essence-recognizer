@@ -19,7 +19,8 @@ from endfield_essence_recognizer.services.audio_service import (
 @pytest.fixture
 def mock_audio_service():
     service = MagicMock()
-    service.preview.return_value = (True, "")
+    service.preview.return_value = (True, "", 800)
+    service.stop.return_value = True
     return service
 
 
@@ -64,18 +65,34 @@ def test_preview_sound(client, mock_audio_service):
         "/api/audio/preview", json={"event": "start", "sound": "audio1"}
     )
     assert response.status_code == 200
-    assert response.json() == {"played": True, "message": ""}
+    assert response.json() == {"played": True, "message": "", "duration_ms": 800}
     mock_audio_service.preview.assert_called_once_with(SoundEvent.START, "audio1")
 
 
 def test_preview_reports_muted(client, mock_audio_service):
-    mock_audio_service.preview.return_value = (False, "提示音总开关已关闭")
+    mock_audio_service.preview.return_value = (False, "提示音总开关已关闭", None)
     response = client.post(
         "/api/audio/preview", json={"event": "complete", "sound": "audio2"}
     )
     assert response.status_code == 200
     assert response.json()["played"] is False
     assert response.json()["message"] == "提示音总开关已关闭"
+    assert response.json()["duration_ms"] is None
+
+
+def test_stop_sound(client, mock_audio_service):
+    response = client.post("/api/audio/stop")
+    assert response.status_code == 200
+    assert response.json() == {"stopped": True}
+    mock_audio_service.stop.assert_called_once()
+
+
+def test_stop_sound_reports_failure(client, mock_audio_service):
+    mock_audio_service.stop.return_value = False
+    response = client.post("/api/audio/stop")
+    assert response.status_code == 200
+    assert response.json() == {"stopped": False}
+    mock_audio_service.stop.assert_called_once()
 
 
 def test_set_sound_enabled(client, mock_setting_manager, mock_audio_service):

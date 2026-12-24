@@ -226,23 +226,26 @@ def test_audio_service_prunes_old_cache_and_tmp_files(profile, tmp_path):
 @patch(WINSOUND_PATH)
 def test_audio_service_preview_respects_switches(mock_winsound, profile, tmp_path):
     service, setting = make_service(profile, tmp_path, sound_volume=100)
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is True
     assert message == ""
+    assert duration_ms == 100
     assert Path(mock_winsound.PlaySound.call_args.args[0]) == tmp_path / "audio1.wav"
 
     mock_winsound.PlaySound.reset_mock()
     setting.sound_enabled = False
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is False
     assert "总开关" in message
+    assert duration_ms is None
     mock_winsound.PlaySound.assert_not_called()
 
     setting.sound_enabled = True
     setting.start_sound_enabled = False
-    played, message = service.preview(SoundEvent.START, "audio1")
+    played, message, duration_ms = service.preview(SoundEvent.START, "audio1")
     assert played is False
     assert "开始提示音" in message
+    assert duration_ms is None
     mock_winsound.PlaySound.assert_not_called()
 
 
@@ -252,7 +255,7 @@ def test_audio_service_preview_rejects_missing_custom_file(
 ):
     service, _setting = make_service(profile, tmp_path)
     missing = tmp_path / "missing.wav"
-    played, message = service.preview(SoundEvent.START, str(missing))
+    played, message, _duration_ms = service.preview(SoundEvent.START, str(missing))
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
@@ -270,7 +273,7 @@ def test_audio_service_rejects_network_path_before_filesystem_access(
         "is_file",
         side_effect=AssertionError("UNC path must not touch the filesystem"),
     ):
-        played, message = service.preview(SoundEvent.START, unc_path)
+        played, message, _duration_ms = service.preview(SoundEvent.START, unc_path)
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
@@ -281,7 +284,7 @@ def test_audio_service_rejects_invalid_wav_content(mock_winsound, profile, tmp_p
     invalid = tmp_path / "invalid.wav"
     invalid.write_text("not a wav file", encoding="utf-8")
     service, _setting = make_service(profile, tmp_path)
-    played, message = service.preview(SoundEvent.START, str(invalid))
+    played, message, _duration_ms = service.preview(SoundEvent.START, str(invalid))
     assert played is False
     assert "不存在" in message
     mock_winsound.PlaySound.assert_not_called()
@@ -306,8 +309,61 @@ def test_audio_service_rechecks_master_switch_before_playback(
 @patch(WINSOUND_PATH)
 def test_audio_service_stop(mock_winsound, profile, tmp_path):
     service, _setting = make_service(profile, tmp_path)
-    service.stop()
+    assert service.stop() is True
     mock_winsound.PlaySound.assert_called_once_with(None, 0)
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
+@patch(WINSOUND_PATH)
+def test_audio_service_stop_failure_is_logged(
+    mock_winsound, mock_logger, profile, tmp_path
+):
+    mock_winsound.PlaySound.side_effect = Exception("Audio device error")
+    service, _setting = make_service(profile, tmp_path)
+
+    assert service.stop() is False
+    mock_logger.error.assert_called()
+    assert "Failed to stop sound" in mock_logger.error.call_args[0][0]
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
+def test_audio_service_preview_zero_framerate_reports_unknown_duration(
+    mock_logger, profile, tmp_path
+):
+    zero_framerate = tmp_path / "zero.wav"
+    write_test_wav(zero_framerate)
+    data = bytearray(zero_framerate.read_bytes())
+    data[24:28] = (0).to_bytes(4, "little")
+    zero_framerate.write_bytes(data)
+    service, _setting = make_service(profile, tmp_path, sound_volume=100)
+
+    with patch(WINSOUND_PATH):
+        played, message, duration_ms = service.preview(
+            SoundEvent.START, str(zero_framerate)
+        )
+
+    assert played is True
+    assert message == ""
+    assert duration_ms is None
+    mock_logger.warning.assert_called()
+    assert "frame rate" in mock_logger.warning.call_args[0][0]
+
+
+@patch("endfield_essence_recognizer.services.audio_service.logger")
+def test_audio_service_duration_read_failure_is_logged(mock_logger, profile, tmp_path):
+    service, _setting = make_service(profile, tmp_path)
+
+    with patch(
+        "endfield_essence_recognizer.services.audio_service.wave.open",
+        side_effect=OSError("broken wav"),
+    ):
+        duration_ms = service._resource_duration_ms(
+            SoundResource(tmp_path / "audio1.wav")
+        )
+
+    assert duration_ms is None
+    mock_logger.warning.assert_called()
+    assert "Failed to read sound duration" in mock_logger.warning.call_args[0][0]
 
 
 @patch("endfield_essence_recognizer.services.audio_service.logger")

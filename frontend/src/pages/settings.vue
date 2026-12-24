@@ -1201,11 +1201,14 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'start' ? 'error' : undefined"
+                :disabled="previewPendingEvent !== null"
+                :loading="previewPendingEvent === 'start'"
+                :prepend-icon="previewingEvent === 'start' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('start', startSound)"
+                @click="togglePreview('start', startSound)"
               >
-                试音
+                {{ previewingEvent === 'start' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1243,11 +1246,14 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'stop' ? 'error' : undefined"
+                :disabled="previewPendingEvent !== null"
+                :loading="previewPendingEvent === 'stop'"
+                :prepend-icon="previewingEvent === 'stop' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('stop', stopSound)"
+                @click="togglePreview('stop', stopSound)"
               >
-                试音
+                {{ previewingEvent === 'stop' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1285,11 +1291,14 @@
                 自定义 WAV
               </v-btn>
               <v-btn
-                prepend-icon="mdi-play"
+                :color="previewingEvent === 'complete' ? 'error' : undefined"
+                :disabled="previewPendingEvent !== null"
+                :loading="previewPendingEvent === 'complete'"
+                :prepend-icon="previewingEvent === 'complete' ? 'mdi-stop' : 'mdi-play'"
                 variant="tonal"
-                @click="previewSound('complete', completeSound)"
+                @click="togglePreview('complete', completeSound)"
               >
-                试音
+                {{ previewingEvent === 'complete' ? '停止试音' : '试音' }}
               </v-btn>
             </v-col>
           </v-row>
@@ -1358,10 +1367,11 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
+import { type SoundEvent, useSoundPreview } from '@/composables/useSoundPreview'
 import { useSoundSettings } from '@/composables/useSoundSettings'
 import { useToast } from '@/composables/useToast'
 import { useUpdateMirrors } from '@/composables/useUpdateMirrors'
@@ -1698,8 +1708,6 @@ function isTypePartiallySelected(groupId: string): boolean {
   return selectedCount > 0 && selectedCount < weaponIds.length
 }
 
-type SoundEvent = 'start' | 'stop' | 'complete'
-
 function isCustomSound(sound: string): boolean {
   return !builtinSounds.value.includes(sound)
 }
@@ -1758,33 +1766,16 @@ function onSoundEnabledChange(value: boolean | null) {
   void updateSoundEnabled(value)
 }
 
-async function previewSound(event: SoundEvent, sound: string) {
-  try {
-    const response = await fetch('/api/audio/preview', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ event, sound }),
-    })
-    if (!response.ok) {
-      let detail = `HTTP ${response.status}`
-      try {
-        const body = await response.json()
-        detail = body?.detail ?? detail
-      } catch {
-        // 响应体不是 JSON 时保留状态码
-      }
-      throw new Error(detail)
-    }
-    const result = await response.json()
-    if (!result.played) {
-      useToast().info(result.message || '无法试音')
-    }
-  } catch (error: unknown) {
-    useToast().reportError('试音失败', error)
-  }
-}
+const {
+  previewingEvent,
+  previewPendingEvent,
+  togglePreview,
+  dispose: disposeSoundPreview,
+} = useSoundPreview()
+
+onUnmounted(() => {
+  disposeSoundPreview()
+})
 
 const config = computed(() => {
   const proxyUrl = updateProxyEnabled.value ? `http://127.0.0.1:${updateProxyPort.value}` : ''

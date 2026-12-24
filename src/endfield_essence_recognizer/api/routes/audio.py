@@ -106,12 +106,21 @@ async def get_builtin_sounds() -> dict[str, list[str]]:
 async def preview_sound(
     request: PreviewSoundRequest,
     audio_service: AudioService = Depends(get_audio_service),
-) -> dict[str, bool | str]:
-    """按当前开关和音量试听指定提示音。"""
-    played, message = await asyncio.to_thread(
+) -> dict[str, bool | str | int | None]:
+    """按当前开关和音量试听指定提示音，并返回音频时长供前端复位按钮。"""
+    played, message, duration_ms = await asyncio.to_thread(
         audio_service.preview, request.event, request.sound
     )
-    return {"played": played, "message": message}
+    return {"played": played, "message": message, "duration_ms": duration_ms}
+
+
+@router.post("/stop")
+async def stop_sound(
+    audio_service: AudioService = Depends(get_audio_service),
+) -> dict[str, bool]:
+    """立即停止当前正在播放的提示音（含试音）。"""
+    stopped = await asyncio.to_thread(audio_service.stop)
+    return {"stopped": stopped}
 
 
 @router.post("/select_file")
