@@ -36,6 +36,7 @@ from endfield_essence_recognizer.core.scanner.models import (
     ClaimResult,
     EssenceData,
 )
+from endfield_essence_recognizer.core.window.spec import WindowContentKind
 from endfield_essence_recognizer.game_data.models.v2 import EssenceStatV2, StatType
 from endfield_essence_recognizer.schemas.profile import TreasureMatrixEntry
 from endfield_essence_recognizer.schemas.user_setting import (
@@ -192,13 +193,20 @@ def mock_user_setting_manager():
     return manager
 
 
-def build_engine(mock_scanner_context, mock_user_setting_manager, mock_profile):
+def build_engine(
+    mock_scanner_context,
+    mock_user_setting_manager,
+    mock_profile,
+    *,
+    window_content_kind: WindowContentKind = WindowContentKind.CLIENT,
+):
     engine = ScannerEngine(
         ctx=mock_scanner_context,
         image_source=MockImageSource(),
         window_actions=MockWindowActions(),
         user_setting_manager=mock_user_setting_manager,
         profile=mock_profile,
+        window_content_kind=window_content_kind,
     )
     engine._cleanup_active = True
     return engine
@@ -665,7 +673,7 @@ class TestVisitCleanupRecords:
     def test_visit_uses_configured_click_delay(
         self, mock_scanner_context, mock_user_setting_manager, mock_profile
     ):
-        """回访点击基质后的等待时间也来自 scan_click_delay_ms。"""
+        """回访点击基质后的等待时间也来自 Windows 客户端点击延迟设置。"""
         engine = build_engine(
             mock_scanner_context, mock_user_setting_manager, mock_profile
         )
@@ -674,7 +682,7 @@ class TestVisitCleanupRecords:
         outcome = engine._visit_cleanup_records(
             [record],
             threading.Event(),
-            UserSetting(scan_click_delay_ms=654),
+            UserSetting(scan_click_delay_ms_windows=654),
         )
 
         assert outcome == "page_mismatch"
@@ -682,6 +690,30 @@ class TestVisitCleanupRecords:
         assert all(
             0 < seconds <= 0.1 + 1e-9 for seconds in engine._window_actions.wait_calls
         )
+
+    def test_visit_uses_cloud_click_delay_for_browser_viewport(
+        self, mock_scanner_context, mock_user_setting_manager, mock_profile
+    ):
+        """云浏览器窗口回访使用云游戏点击延迟，不混用 Windows 客户端设置。"""
+        engine = build_engine(
+            mock_scanner_context,
+            mock_user_setting_manager,
+            mock_profile,
+            window_content_kind=WindowContentKind.BROWSER_VIEWPORT,
+        )
+        record = make_record(1, 0, 0, (4, 4, 2), "wpn_A", fingerprint="不匹配的指纹")
+
+        outcome = engine._visit_cleanup_records(
+            [record],
+            threading.Event(),
+            UserSetting(
+                scan_click_delay_ms_windows=120,
+                scan_click_delay_ms_cloud=654,
+            ),
+        )
+
+        assert outcome == "page_mismatch"
+        assert sum(engine._window_actions.wait_calls) == pytest.approx(0.654)
 
     def test_visit_aborts_when_stop_requested_during_click_wait(
         self, mock_scanner_context, mock_user_setting_manager, mock_profile
@@ -696,7 +728,7 @@ class TestVisitCleanupRecords:
         record = make_record(1, 0, 0, (4, 4, 2), "wpn_A", fingerprint=fingerprint)
         stop_event = threading.Event()
         engine._window_actions = _StopDuringWaitActions(stop_event)
-        setting = UserSetting(scan_click_delay_ms=5000)
+        setting = UserSetting(scan_click_delay_ms_windows=5000)
         setting.redundant_action = Action.DEPRECATE
 
         outcome = engine._visit_cleanup_records([record], stop_event, setting)

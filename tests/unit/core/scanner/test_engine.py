@@ -34,6 +34,7 @@ from endfield_essence_recognizer.core.scanner.models import (
     EssenceQuality,
     EvaluationResult,
 )
+from endfield_essence_recognizer.core.window.spec import WindowContentKind
 from endfield_essence_recognizer.schemas.user_setting import (
     EssenceStats,
     UserSetting,
@@ -219,20 +220,32 @@ def test_scanner_engine_execution(
 
 
 @pytest.mark.parametrize(
-    ("delay_ms", "expected_seconds"),
-    [(0, 0.0), (1234, 1.234), (5000, 5.0)],
+    ("window_content_kind", "delay_field", "delay_ms", "expected_seconds"),
+    [
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 0, 0.0),
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 1234, 1.234),
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 5000, 5.0),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 0, 0.0),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 1234, 1.234),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 5000, 5.0),
+    ],
 )
 def test_scanner_engine_uses_configured_click_delay(
     mock_scanner_context,
     mock_user_setting_manager,
     mock_profile,
+    window_content_kind,
+    delay_field,
     delay_ms,
     expected_seconds,
 ):
-    """点击基质后的等待时间取自 scan_click_delay_ms，覆盖 0/中间值/上限。"""
-    mock_user_setting_manager.get_user_setting.return_value = UserSetting(
-        scan_click_delay_ms=delay_ms
+    """点击延迟按窗口来源取值，覆盖 0/中间值/上限。"""
+    setting = UserSetting(
+        scan_click_delay_ms_windows=300,
+        scan_click_delay_ms_cloud=300,
     )
+    setattr(setting, delay_field, delay_ms)
+    mock_user_setting_manager.get_user_setting.return_value = setting
 
     class _NoWindowWaitActions(MockWindowActions):
         """窗口已在目标状态，不产生激活/显示等待，只统计点击基质后的等待。"""
@@ -253,6 +266,7 @@ def test_scanner_engine_uses_configured_click_delay(
         window_actions=window_actions,
         user_setting_manager=mock_user_setting_manager,
         profile=mock_profile,
+        window_content_kind=window_content_kind,
     )
 
     engine.execute(threading.Event())
@@ -288,7 +302,7 @@ def test_scan_current_page_stops_when_stop_requested_during_click_wait(
 
     engine._scan_current_page(
         stop_event,
-        UserSetting(scan_click_delay_ms=5000),
+        UserSetting(scan_click_delay_ms_windows=5000),
         [100],
         [200],
         start_row_index=0,
@@ -505,7 +519,7 @@ def test_draggable_scan_passes_snapshot_to_page_scans(
     mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
 ):
     """翻页扫描调用单行/整页扫描时传入的是扫描开始时的同一配置快照。"""
-    setting = UserSetting(auto_page_flip=True, scan_click_delay_ms=777)
+    setting = UserSetting(auto_page_flip=True, scan_click_delay_ms_windows=777)
     mock_user_setting_manager.get_user_setting.return_value = setting
 
     mock_profile.essence_icon_x_list = [100]
@@ -1401,7 +1415,7 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
-    setting = UserSetting(scan_click_delay_ms=432)
+    setting = UserSetting(scan_click_delay_ms_windows=432)
     result = engine._scan_single_row(
         0,
         threading.Event(),
@@ -2414,7 +2428,7 @@ def test_scan_current_page_skips_empty_tail_cells(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
-    setting = UserSetting(scan_click_delay_ms=876)
+    setting = UserSetting(scan_click_delay_ms_windows=876)
     engine._scan_current_page(
         threading.Event(),
         setting,

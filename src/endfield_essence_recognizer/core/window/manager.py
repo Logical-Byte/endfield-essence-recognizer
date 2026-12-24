@@ -128,6 +128,12 @@ class WindowManager:
         return binding.spec.label if binding is not None else None
 
     @property
+    def content_kind(self) -> WindowContentKind | None:
+        """当前绑定的窗口内容区域类型；未绑定时返回 ``None``。"""
+        binding = self._get_binding()
+        return binding.spec.content_kind if binding is not None else None
+
+    @property
     def target_exists(self) -> bool:
         """Check if any supported window is currently open."""
         return self._get_binding() is not None

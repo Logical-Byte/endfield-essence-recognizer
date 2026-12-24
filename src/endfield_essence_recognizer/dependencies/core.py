@@ -35,6 +35,7 @@ from endfield_essence_recognizer.core.window.scaling import (
     compute_logical_size,
     create_scaling_wrappers,
 )
+from endfield_essence_recognizer.exceptions import WindowNotFoundError
 from endfield_essence_recognizer.game_data.static_game_data import StaticGameData
 from endfield_essence_recognizer.services.audio_service import AudioService
 from endfield_essence_recognizer.services.user_setting_manager import UserSettingManager
@@ -145,6 +146,9 @@ def _create_scanner_engine(
     that supports automatic page flipping via drag operations.
     """
     image_source, window_actions, profile = _prepare_scaling_components(window_manager)
+    window_content_kind = window_manager.content_kind
+    if window_content_kind is None:
+        raise WindowNotFoundError(window_manager.supported_titles, "窗口已不可用")
 
     # Check if auto page flip is enabled
     user_setting = user_setting_manager.get_user_setting()
@@ -155,6 +159,7 @@ def _create_scanner_engine(
             window_actions=window_actions,
             user_setting_manager=user_setting_manager,
             profile=profile,
+            window_content_kind=window_content_kind,
         )
 
     return ScannerEngine(
@@ -163,6 +168,7 @@ def _create_scanner_engine(
         window_actions=window_actions,
         user_setting_manager=user_setting_manager,
         profile=profile,
+        window_content_kind=window_content_kind,
     )
 
 

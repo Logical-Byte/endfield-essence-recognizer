@@ -62,6 +62,7 @@ from endfield_essence_recognizer.core.scanner.scroll_measurement import (
     measure_scroll_displacement,
 )
 from endfield_essence_recognizer.core.window.adapter import InMemoryImageSource
+from endfield_essence_recognizer.core.window.spec import WindowContentKind
 from endfield_essence_recognizer.game_data.models.v2 import StatType, WeaponId
 from endfield_essence_recognizer.schemas.user_setting import (
     CleanupTriggerMode,
@@ -352,9 +353,15 @@ def _collect_actual_marker_debug(
     return actual_markers, marker_grid_offset
 
 
-def _essence_click_wait_seconds(user_setting: UserSetting) -> float:
-    """点击基质卡片后等待界面加载的秒数（配置以毫秒保存）。"""
-    return user_setting.scan_click_delay_ms / 1000.0
+def _essence_click_wait_seconds(
+    user_setting: UserSetting, window_content_kind: WindowContentKind
+) -> float:
+    """按当前窗口来源返回点击基质卡片后等待界面加载的秒数。"""
+    if window_content_kind is WindowContentKind.BROWSER_VIEWPORT:
+        delay_ms = user_setting.scan_click_delay_ms_cloud
+    else:
+        delay_ms = user_setting.scan_click_delay_ms_windows
+    return delay_ms / 1000.0
 
 
 def _wait_essence_click_delay(
@@ -832,6 +839,7 @@ class ScannerEngine:
         user_setting_manager: UserSettingManager,
         profile: ResolutionProfile,
         debug_sink: ScannerDebugSink | None = None,
+        window_content_kind: WindowContentKind = WindowContentKind.CLIENT,
     ) -> None:
         self.ctx: ScannerContext = ctx
         self._image_source = image_source
@@ -839,6 +847,7 @@ class ScannerEngine:
         self._user_setting_manager: UserSettingManager = user_setting_manager
         self._profile: ResolutionProfile = profile
         self._debug_sink = debug_sink
+        self._window_content_kind = window_content_kind
 
         # 以下字段是 ScannerEngine 维护的运行时状态
         self._weapon_essence_counts: dict[WeaponId, int] = {}
@@ -1306,7 +1315,7 @@ class ScannerEngine:
             )
             if not _wait_essence_click_delay(
                 self._window_actions,
-                _essence_click_wait_seconds(user_setting),
+                _essence_click_wait_seconds(user_setting, self._window_content_kind),
                 stop_event,
             ):
                 logger.info("冗余清理被中断。")
@@ -2249,7 +2258,7 @@ class ScannerEngine:
             # 等待信息面板加载完成后再识别（时长可由设置调整）
             if not _wait_essence_click_delay(
                 self._window_actions,
-                _essence_click_wait_seconds(user_setting),
+                _essence_click_wait_seconds(user_setting, self._window_content_kind),
                 stop_event,
             ):
                 logger.info("基质扫描被中断。")
@@ -3207,7 +3216,9 @@ class DraggableScannerEngine(ScannerEngine):
                 )
                 if not _wait_essence_click_delay(
                     self._window_actions,
-                    _essence_click_wait_seconds(user_setting),
+                    _essence_click_wait_seconds(
+                        user_setting, self._window_content_kind
+                    ),
                     stop_event,
                 ):
                     logger.info("基质扫描被中断。")
@@ -3897,7 +3908,7 @@ class DraggableScannerEngine(ScannerEngine):
             )
             if not _wait_essence_click_delay(
                 self._window_actions,
-                _essence_click_wait_seconds(user_setting),
+                _essence_click_wait_seconds(user_setting, self._window_content_kind),
                 stop_event,
             ):
                 logger.info("基质扫描被中断。")

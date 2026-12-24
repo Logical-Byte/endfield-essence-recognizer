@@ -13,17 +13,20 @@ from endfield_essence_recognizer.core.scanner.engine import (
     OneTimeRecognitionEngine,
     ScannerEngine,
 )
+from endfield_essence_recognizer.core.window.spec import WindowContentKind
 from endfield_essence_recognizer.dependencies.core import (
     get_delivery_claimer_engine_factory_dep,
     get_one_time_recognition_engine_factory_dep,
     get_scanner_engine_factory_dep,
 )
+from endfield_essence_recognizer.exceptions import WindowNotFoundError
 
 
 def _make_window_manager() -> tuple[MagicMock, list[bool]]:
     """构造记录“读取尺寸前是否已准备窗口”的假窗口管理器。"""
     window_manager = MagicMock()
     window_manager.source_label = "云·终末地浏览器窗口"
+    window_manager.content_kind = WindowContentKind.BROWSER_VIEWPORT
     prepared = [False]
 
     def prepare_for_automation() -> None:
@@ -70,8 +73,23 @@ def test_scanner_engine_factory_prepares_before_building(
     engine = factory()
 
     assert isinstance(engine, expected_type)
+    assert engine._window_content_kind is WindowContentKind.BROWSER_VIEWPORT
     window_manager.prepare_for_automation.assert_called_once()
     assert sizes_after_prepare and all(sizes_after_prepare)
+
+
+def test_scanner_engine_factory_rejects_window_lost_after_prepare():
+    """窗口在准备后消失时中止构造，避免按错误的窗口来源读取点击延迟。"""
+    window_manager, _sizes_after_prepare = _make_window_manager()
+    window_manager.content_kind = None
+    factory = get_scanner_engine_factory_dep(
+        ctx=MagicMock(),
+        window_manager=window_manager,
+        user_setting_manager=_make_setting_manager(auto_page_flip=False),
+    )
+
+    with pytest.raises(WindowNotFoundError):
+        factory()
 
 
 def test_one_time_recognition_engine_factory_prepares_before_building():

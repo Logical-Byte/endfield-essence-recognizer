@@ -385,7 +385,8 @@ def test_user_setting_schema_stability():
         "auto_page_flip",
         "fix_grid_row_offset_after_page_flip",
         "fix_page_flip_overscroll",
-        "scan_click_delay_ms",
+        "scan_click_delay_ms_windows",
+        "scan_click_delay_ms_cloud",
         "skip_locked_essence",
         "skip_deprecated_essence",
         "sound_enabled",
@@ -489,7 +490,8 @@ def test_config_migration_chain_v2_to_current():
     assert migrated.auto_page_flip is True
     assert migrated.fix_grid_row_offset_after_page_flip is True
     assert migrated.fix_page_flip_overscroll is False
-    assert migrated.scan_click_delay_ms == 300
+    assert migrated.scan_click_delay_ms_windows == 300
+    assert migrated.scan_click_delay_ms_cloud == 300
     assert migrated.update_mirror == "github"
     assert migrated.update_flow == "github"
     assert migrated.treasure_essence_match_mode == "all"
@@ -642,7 +644,8 @@ def test_migration_sets_all_required_fields():
     assert migrated.start_sound == "enable"
     assert migrated.stop_sound == "disable"
     assert migrated.complete_sound == "audio1"
-    assert migrated.scan_click_delay_ms == 300
+    assert migrated.scan_click_delay_ms_windows == 300
+    assert migrated.scan_click_delay_ms_cloud == 300
 
 
 def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
@@ -670,7 +673,8 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.start_sound == "enable"
     assert migrated.stop_sound == "disable"
     assert migrated.complete_sound == "audio1"
-    assert migrated.scan_click_delay_ms == 300
+    assert migrated.scan_click_delay_ms_windows == 300
+    assert migrated.scan_click_delay_ms_cloud == 300
     # 既有设置原样保留
     assert migrated.high_level_treasure_match_mode == "only"
     assert migrated.high_level_treasure_only_check_skill is False
@@ -678,14 +682,17 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
 
 
 def test_scan_click_delay_defaults_and_bounds():
-    """点击延迟默认沿用原来的 300ms，只接受 0~5000 毫秒。"""
-    assert UserSetting().scan_click_delay_ms == 300
-    assert UserSetting(scan_click_delay_ms=0).scan_click_delay_ms == 0
-    assert UserSetting(scan_click_delay_ms=5000).scan_click_delay_ms == 5000
+    """两类窗口的点击延迟默认沿用 300ms，只接受 0~5000 毫秒。"""
+    fields = ("scan_click_delay_ms_windows", "scan_click_delay_ms_cloud")
+    assert UserSetting().scan_click_delay_ms_windows == 300
+    assert UserSetting().scan_click_delay_ms_cloud == 300
 
-    for invalid in (-1, 5001):
-        with pytest.raises(ValidationError):
-            UserSetting(scan_click_delay_ms=invalid)
+    for field in fields:
+        for value in (0, 5000):
+            assert getattr(UserSetting(**{field: value}), field) == value
+        for invalid in (-1, 5001):
+            with pytest.raises(ValidationError):
+                UserSetting(**{field: invalid})
 
 
 @pytest.mark.parametrize("from_version", range(2, UserSetting._VERSION))
@@ -807,7 +814,8 @@ def test_migration_preserves_existing_settings(from_version):
             "trash_weapon_ids": ["w1"],
             "same_type_treasure_limit": 2,
             "redundant_cleanup_trigger": "always",
-            "scan_click_delay_ms": 450,
+            "scan_click_delay_ms_windows": 450,
+            "scan_click_delay_ms_cloud": 650,
         }
     )
 
@@ -815,7 +823,8 @@ def test_migration_preserves_existing_settings(from_version):
     assert migrated.trash_weapon_ids == ["w1"]
     assert migrated.same_type_treasure_limit == 2
     assert migrated.redundant_cleanup_trigger == "always"
-    assert migrated.scan_click_delay_ms == 450
+    assert migrated.scan_click_delay_ms_windows == 450
+    assert migrated.scan_click_delay_ms_cloud == 650
 
 
 def test_remember_window_size_persists_size(manager, settings_file):
