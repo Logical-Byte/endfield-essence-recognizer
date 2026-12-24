@@ -218,6 +218,11 @@ def _evaluate_high_level_treasure(
         ]
         if not present_indexes:
             return False, ""
+        if (
+            setting.high_level_treasure_sum_require_all_stat_types
+            and not _has_all_stat_types(stat_types)
+        ):
+            return False, ""
         sum_threshold = _resolve_sum_threshold(
             sum_mode,
             setting.high_level_treasure_sum_threshold,
@@ -304,6 +309,18 @@ def _evaluate_high_level_treasure(
     # 情况）不能顶替缺失类型，否则类型不齐的基质也会被算作通过
     if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
         return False, ""
+    if (
+        mode == TreasureMatchMode.ANY
+        and setting.high_level_treasure_any_require_all_stat_types
+        and not _has_all_stat_types(stat_types)
+    ):
+        return False, ""
+    if (
+        mode == TreasureMatchMode.ONLY
+        and setting.high_level_treasure_only_require_all_stat_types
+        and not _has_all_stat_types(stat_types)
+    ):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""
@@ -336,6 +353,11 @@ def _evaluate_non_five_star_high_level(
         sum_weighted_threshold = setting.non_five_star_high_level_sum_weighted_threshold
         sum_grease_threshold = setting.non_five_star_high_level_sum_grease_threshold
         only_require_all = setting.non_five_star_high_level_only_require_all_entries
+        only_require_all_types = (
+            setting.non_five_star_high_level_only_require_all_stat_types
+        )
+        any_require_all = setting.non_five_star_high_level_any_require_all_stat_types
+        sum_require_all = setting.non_five_star_high_level_sum_require_all_stat_types
         only_flags_by_type: dict[str, bool] = {
             "attribute": setting.non_five_star_high_level_only_check_attribute,
             "secondary": setting.non_five_star_high_level_only_check_secondary,
@@ -356,6 +378,9 @@ def _evaluate_non_five_star_high_level(
         sum_weighted_threshold = setting.high_level_treasure_sum_weighted_threshold
         sum_grease_threshold = setting.high_level_treasure_sum_grease_threshold
         only_require_all = setting.high_level_treasure_only_require_all_entries
+        only_require_all_types = setting.high_level_treasure_only_require_all_stat_types
+        any_require_all = setting.high_level_treasure_any_require_all_stat_types
+        sum_require_all = setting.high_level_treasure_sum_require_all_stat_types
         only_flags_by_type = {
             "attribute": setting.high_level_treasure_only_check_attribute,
             "secondary": setting.high_level_treasure_only_check_secondary,
@@ -375,6 +400,8 @@ def _evaluate_non_five_star_high_level(
             if stat_id is not None and stat_type is not None and level is not None
         ]
         if not present_indexes:
+            return False, ""
+        if sum_require_all and not _has_all_stat_types(stat_types):
             return False, ""
         sum_threshold = _resolve_sum_threshold(
             sum_mode,
@@ -448,6 +475,18 @@ def _evaluate_non_five_star_high_level(
     # 「和」还要求三个语义类型齐备：同类型重复（未使用预刻券时可能是正常
     # 情况）不能顶替缺失类型，否则类型不齐的基质也会被算作通过
     if mode == TreasureMatchMode.ALL and not _has_all_stat_types(stat_types):
+        return False, ""
+    if (
+        mode == TreasureMatchMode.ANY
+        and any_require_all
+        and not _has_all_stat_types(stat_types)
+    ):
+        return False, ""
+    if (
+        mode == TreasureMatchMode.ONLY
+        and only_require_all_types
+        and not _has_all_stat_types(stat_types)
+    ):
         return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
