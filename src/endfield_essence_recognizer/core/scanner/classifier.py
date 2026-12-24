@@ -315,6 +315,12 @@ def _evaluate_high_level_treasure(
         and not _has_all_stat_types(stat_types)
     ):
         return False, ""
+    if (
+        mode == TreasureMatchMode.ONLY
+        and setting.high_level_treasure_only_require_all_stat_types
+        and not _has_all_stat_types(stat_types)
+    ):
+        return False, ""
 
     if not _matches_by_mode(eval_matches, len(eval_matches), mode):
         return False, ""
@@ -347,6 +353,9 @@ def _evaluate_non_five_star_high_level(
         sum_weighted_threshold = setting.non_five_star_high_level_sum_weighted_threshold
         sum_grease_threshold = setting.non_five_star_high_level_sum_grease_threshold
         only_require_all = setting.non_five_star_high_level_only_require_all_entries
+        only_require_all_types = (
+            setting.non_five_star_high_level_only_require_all_stat_types
+        )
         any_require_all = setting.non_five_star_high_level_any_require_all_stat_types
         sum_require_all = setting.non_five_star_high_level_sum_require_all_stat_types
         only_flags_by_type: dict[str, bool] = {
@@ -369,6 +378,7 @@ def _evaluate_non_five_star_high_level(
         sum_weighted_threshold = setting.high_level_treasure_sum_weighted_threshold
         sum_grease_threshold = setting.high_level_treasure_sum_grease_threshold
         only_require_all = setting.high_level_treasure_only_require_all_entries
+        only_require_all_types = setting.high_level_treasure_only_require_all_stat_types
         any_require_all = setting.high_level_treasure_any_require_all_stat_types
         sum_require_all = setting.high_level_treasure_sum_require_all_stat_types
         only_flags_by_type = {
@@ -469,6 +479,12 @@ def _evaluate_non_five_star_high_level(
     if (
         mode == TreasureMatchMode.ANY
         and any_require_all
+        and not _has_all_stat_types(stat_types)
+    ):
+        return False, ""
+    if (
+        mode == TreasureMatchMode.ONLY
+        and only_require_all_types
         and not _has_all_stat_types(stat_types)
     ):
         return False, ""

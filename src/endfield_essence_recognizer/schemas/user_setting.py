@@ -257,6 +257,12 @@ class UserSetting(BaseModel):
     未使用预刻券时，基质本身就可能出现两个及以上的同类型词条。关闭时（默认）
     该类型只要有一个词条达到阈值即通过；开启时同类型的每个词条都必须达标。
     """
+    high_level_treasure_only_require_all_stat_types: bool = False
+    """「仅」模式下是否要求基础 / 附加 / 技能三种属性类型齐全。
+
+    关闭时（默认）只要求勾选的类型存在且达标；开启时还要求三种属性类型
+    都出现，未勾选的类型只要求存在，不要求达标。
+    """
     high_level_treasure_any_require_all_stat_types: bool = False
     """「或」模式下是否要求基础 / 附加 / 技能三种属性类型齐全。
 
@@ -301,6 +307,8 @@ class UserSetting(BaseModel):
     """非无瑕基质仅模式下是否检查技能属性槽位"""
     non_five_star_high_level_only_require_all_entries: bool = False
     """非无瑕基质「仅」模式下同类型出现多个词条时，是否要求全部达标。"""
+    non_five_star_high_level_only_require_all_stat_types: bool = False
+    """非无瑕基质「仅」模式下是否要求三种属性类型齐全。"""
     non_five_star_high_level_any_require_all_stat_types: bool = False
     """非无瑕基质「或」模式下是否要求三种属性类型齐全。"""
     non_five_star_high_level_sum_require_all_stat_types: bool = False
@@ -593,6 +601,8 @@ class UserSetting(BaseModel):
         """
         data.setdefault("high_level_treasure_only_require_all_entries", False)
         data.setdefault("non_five_star_high_level_only_require_all_entries", False)
+        data.setdefault("high_level_treasure_only_require_all_stat_types", False)
+        data.setdefault("non_five_star_high_level_only_require_all_stat_types", False)
         data.setdefault("high_level_treasure_any_require_all_stat_types", False)
         data.setdefault("high_level_treasure_sum_require_all_stat_types", False)
         data.setdefault("non_five_star_high_level_any_require_all_stat_types", False)

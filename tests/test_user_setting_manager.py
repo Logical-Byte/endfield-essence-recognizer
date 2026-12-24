@@ -360,6 +360,7 @@ def test_user_setting_schema_stability():
         "high_level_treasure_only_check_secondary",
         "high_level_treasure_only_check_skill",
         "high_level_treasure_only_require_all_entries",
+        "high_level_treasure_only_require_all_stat_types",
         "high_level_treasure_any_require_all_stat_types",
         "high_level_treasure_sum_require_all_stat_types",
         "non_five_star_separate_high_level_settings",
@@ -375,6 +376,7 @@ def test_user_setting_schema_stability():
         "non_five_star_high_level_only_check_secondary",
         "non_five_star_high_level_only_check_skill",
         "non_five_star_high_level_only_require_all_entries",
+        "non_five_star_high_level_only_require_all_stat_types",
         "non_five_star_high_level_any_require_all_stat_types",
         "non_five_star_high_level_sum_require_all_stat_types",
         "same_type_treasure_limit_enabled",
@@ -632,6 +634,8 @@ def test_migration_sets_all_required_fields():
     # v11→v12 补充的字段（「仅」模式的严格判定开关 + 「三项相加」的折算方式）
     assert migrated.high_level_treasure_only_require_all_entries is False
     assert migrated.non_five_star_high_level_only_require_all_entries is False
+    assert migrated.high_level_treasure_only_require_all_stat_types is False
+    assert migrated.non_five_star_high_level_only_require_all_stat_types is False
     assert migrated.high_level_treasure_any_require_all_stat_types is False
     assert migrated.high_level_treasure_sum_require_all_stat_types is False
     assert migrated.non_five_star_high_level_any_require_all_stat_types is False
@@ -671,6 +675,8 @@ def test_migrate_v11_to_v12_adds_strict_and_sum_settings():
     assert migrated.version == UserSetting._VERSION
     assert migrated.high_level_treasure_only_require_all_entries is False
     assert migrated.non_five_star_high_level_only_require_all_entries is False
+    assert migrated.high_level_treasure_only_require_all_stat_types is False
+    assert migrated.non_five_star_high_level_only_require_all_stat_types is False
     assert migrated.high_level_treasure_any_require_all_stat_types is False
     assert migrated.high_level_treasure_sum_require_all_stat_types is False
     assert migrated.non_five_star_high_level_any_require_all_stat_types is False

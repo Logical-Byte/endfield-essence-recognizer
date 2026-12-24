@@ -1351,3 +1351,133 @@ def test_non_five_star_inherits_type_requirement_without_separate_settings(
 
     assert result.quality == EssenceQuality.TRASH
     assert result.is_high_level is False
+
+
+@pytest.mark.parametrize(
+    ("require_all_stat_types", "expected_quality"),
+    [
+        (False, EssenceQuality.TREASURE),
+        (True, EssenceQuality.TRASH),
+    ],
+)
+def test_only_mode_require_all_stat_types_toggle(
+    mock_static_game_data,
+    default_settings,
+    require_all_stat_types,
+    expected_quality,
+):
+    """「仅」模式：开启类型齐全后，同类型重复不能顶替未勾选的类型。"""
+    setting = _enable_only_mode(
+        default_settings,
+        check_attribute=False,
+        check_secondary=True,
+        check_skill=False,
+        threshold=3,
+    )
+    setting.high_level_treasure_only_require_all_stat_types = require_all_stat_types
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [2, 4, 2],
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == expected_quality
+    assert result.is_high_level is (expected_quality == EssenceQuality.TREASURE)
+
+
+def test_only_mode_require_all_stat_types_still_needs_checked_type(
+    mock_static_game_data, default_settings
+):
+    """「仅」模式开启类型齐全后，勾选类型仍必须存在且达标。"""
+    setting = _enable_only_mode(
+        default_settings,
+        check_attribute=False,
+        check_secondary=True,
+        check_skill=False,
+        threshold=3,
+    )
+    setting.high_level_treasure_only_require_all_stat_types = True
+    passed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 4, 2]),
+        setting,
+        mock_static_game_data,
+    )
+    failed = classify_essence(
+        _make_essence(["A", "B", "C"], _FULL_TYPES, [2, 2, 2]),
+        setting,
+        mock_static_game_data,
+    )
+
+    assert passed.quality == EssenceQuality.TREASURE
+    assert passed.is_high_level is True
+    assert failed.quality == EssenceQuality.TRASH
+    assert failed.is_high_level is False
+
+
+@pytest.mark.parametrize(
+    ("require_all_stat_types", "expected_quality"),
+    [
+        (False, EssenceQuality.TREASURE),
+        (True, EssenceQuality.TRASH),
+    ],
+)
+def test_non_five_star_only_mode_require_all_stat_types_toggle(
+    mock_static_game_data,
+    default_settings,
+    require_all_stat_types,
+    expected_quality,
+):
+    """非无瑕独立设置的「仅」模式使用自己的类型齐全开关。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = True
+    setting.non_five_star_high_level_match_mode = TreasureMatchMode.ONLY
+    setting.non_five_star_high_level_only_check_attribute = False
+    setting.non_five_star_high_level_only_check_secondary = True
+    setting.non_five_star_high_level_only_check_skill = False
+    setting.non_five_star_high_level_secondary_threshold = 3
+    setting.non_five_star_high_level_only_require_all_stat_types = (
+        require_all_stat_types
+    )
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [2, 4, 2],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == expected_quality
+    assert result.is_high_level is (expected_quality == EssenceQuality.TREASURE)
+
+
+def test_non_five_star_only_mode_inherits_type_requirement_without_separate_settings(
+    mock_static_game_data, default_settings
+):
+    """未开启区分设置时，非无瑕「仅」模式沿用全局的类型齐全开关。"""
+    setting = default_settings
+    setting.non_five_star_behavior = NonFiveStarBehavior.HIGH_LEVEL_ONLY
+    setting.non_five_star_separate_high_level_settings = False
+    _enable_only_mode(
+        setting,
+        check_attribute=False,
+        check_secondary=True,
+        check_skill=False,
+        threshold=3,
+    )
+    setting.high_level_treasure_only_require_all_stat_types = True
+    setting.non_five_star_high_level_only_require_all_stat_types = False
+    essence = _make_essence(
+        ["A", "B", "B"],
+        [StatType.ATTRIBUTE, StatType.SECONDARY, StatType.SECONDARY],
+        [2, 4, 2],
+        rarity=RarityLabel.FOUR,
+    )
+
+    result = classify_essence(essence, setting, mock_static_game_data)
+
+    assert result.quality == EssenceQuality.TRASH
+    assert result.is_high_level is False
