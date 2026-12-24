@@ -328,6 +328,17 @@ class UserSetting(BaseModel):
     前端开关已移除，配置首次迁移到 v12 时强制关闭；字段保留供旧配置解析
     与调试脚本显式开启。
     """
+    scan_click_delay_ms_windows: int = Field(default=300, ge=0, le=5000)
+    """点击基质卡片后等待信息面板加载的时间（毫秒），默认 300。
+
+    用于 Windows 原生客户端；网络不佳或性能受限时可调大，确保截图识别前
+    界面已刷新；0 表示不额外等待。
+    """
+    scan_click_delay_ms_cloud: int = Field(default=300, ge=0, le=5000)
+    """点击基质卡片后等待信息面板加载的时间（毫秒），默认 300。
+
+    用于 Chromium 浏览器中的云·终末地窗口；值为 0 表示不额外等待。
+    """
     skip_locked_essence: bool = False
     """是否在扫描前识别卡片的锁定角标，跳过已锁定的基质（不点击、不识别）。"""
     skip_deprecated_essence: bool = False
@@ -561,7 +572,8 @@ class UserSetting(BaseModel):
         未发布前的同一次变更合并到同一个版本号：严格开关默认关闭（保持旧判定），
         相加方式默认按等级相加（保持旧行为），另两种折算的阈值给 +2/+2/+2 档默认值。
         提示音字段沿用原有开始/停止音效并默认开启；完成提示音是新增行为，默认关闭，
-        避免老用户升级后第一次扫描完成时被突然出现的声音吓到。
+        避免老用户升级后第一次扫描完成时被突然出现的声音吓到。Windows 客户端与
+        云·终末地浏览器的点击等待均沿用原固定值 300ms，保证旧行为不变。
         """
         data.setdefault("high_level_treasure_only_require_all_entries", False)
         data.setdefault("non_five_star_high_level_only_require_all_entries", False)
@@ -579,6 +591,8 @@ class UserSetting(BaseModel):
         data.setdefault("start_sound", "enable")
         data.setdefault("stop_sound", "disable")
         data.setdefault("complete_sound", "audio1")
+        data.setdefault("scan_click_delay_ms_windows", 300)
+        data.setdefault("scan_click_delay_ms_cloud", 300)
         # 该开关已无前端入口，旧配置即使保存过 True 也在首次迁移时关闭。
         data["fix_page_flip_overscroll"] = False
 

@@ -50,16 +50,16 @@
 
 导航标签、顶栏标题与浏览器标题都来自 `frontend/src/router/index.ts` 的 `meta.title`；导航由 `frontend/src/App.vue` 遍历 `router.options.routes` 渲染，浏览器标题为 `${meta.title} - 终末地基质妙妙小工具`。页面内容区的标题/面板名可能另有写法。
 
-| 导航/页面标题 | 路由               | route name        | 实际页面文件                             | 一句话用途                                                                                                       |
-| ------------- | ------------------ | ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 日志          | `/`                | `logs`            | `frontend/src/pages/index.vue`           | 开始/停止扫描基质、查看实时日志、进入“识别有误”排查与反馈。**没有 `/logs` 路由**，日志页就是根路径 `/`。         |
-| 宝藏基质      | `/treasure-matrix` | `treasure-matrix` | `frontend/src/pages/treasure-matrix.vue` | 当前账号的宝藏基质数据页，内含“武器总览 / 宝藏基质配置 / 刷取建议”三个折叠面板。                                 |
-| 基质规划      | `/matrix-planner`  | `matrix-planner`  | `frontend/src/pages/matrix-planner.vue`  | 根据需求与刷取地点计算“最优刷取方案”，右侧为“需求设定”。                                                         |
-| 文档          | `/docs`            | `docs`            | `frontend/src/pages/docs.vue`            | 使用说明、使用前准备、常见问题（FAQ）。**不是 API/开发文档**。                                                   |
-| 设置          | `/settings`        | `settings`        | `frontend/src/pages/settings.vue`        | 全局设置（六组折叠面板：武器基质预设、宝藏基质判定规则、扫描行为设置、基质操作规则、通用与更新设置、声音设置）。 |
-| 监控          | `/monitor`         | `monitor`         | `frontend/src/pages/monitor.vue`         | 按间隔截取终末地窗口（含云·终末地浏览器视口）画面来排查识别问题。**不会扫描或修改基质**。                        |
-| 友情链接      | `/friend-links`    | `friend-links`    | `frontend/src/pages/friend-links.vue`    | 友情链接卡片；数据来自远端接口与本地 `friendLinks.json`。                                                        |
-| 终末地一图流  | `/yituliu`         | `yituliu`         | `frontend/src/pages/yituliu.vue`         | 用 iframe 嵌入 `https://ef.yituliu.cn/`。与更新设置里的“一图流 API”流程不是一回事。                              |
+| 导航/页面标题 | 路由               | route name        | 实际页面文件                             | 一句话用途                                                                                                             |
+| ------------- | ------------------ | ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 日志          | `/`                | `logs`            | `frontend/src/pages/index.vue`           | 开始/停止扫描基质、前往云终末地、查看实时日志、进入“识别有误”排查与反馈。**没有 `/logs` 路由**，日志页就是根路径 `/`。 |
+| 宝藏基质      | `/treasure-matrix` | `treasure-matrix` | `frontend/src/pages/treasure-matrix.vue` | 当前账号的宝藏基质数据页，内含“武器总览 / 宝藏基质配置 / 刷取建议”三个折叠面板。                                       |
+| 基质规划      | `/matrix-planner`  | `matrix-planner`  | `frontend/src/pages/matrix-planner.vue`  | 根据需求与刷取地点计算“最优刷取方案”，右侧为“需求设定”。                                                               |
+| 文档          | `/docs`            | `docs`            | `frontend/src/pages/docs.vue`            | 使用说明、使用前准备、常见问题（FAQ）。**不是 API/开发文档**。                                                         |
+| 设置          | `/settings`        | `settings`        | `frontend/src/pages/settings.vue`        | 全局设置（六组折叠面板：武器基质预设、宝藏基质判定规则、扫描行为设置、基质操作规则、通用与更新设置、声音设置）。       |
+| 监控          | `/monitor`         | `monitor`         | `frontend/src/pages/monitor.vue`         | 按间隔截取终末地窗口（含云·终末地浏览器视口）画面来排查识别问题。**不会扫描或修改基质**。                              |
+| 友情链接      | `/friend-links`    | `friend-links`    | `frontend/src/pages/friend-links.vue`    | 友情链接卡片；数据来自远端接口与本地 `friendLinks.json`。                                                              |
+| 终末地一图流  | `/yituliu`         | `yituliu`         | `frontend/src/pages/yituliu.vue`         | 用 iframe 嵌入 `https://ef.yituliu.cn/`。与更新设置里的“一图流 API”流程不是一回事。                                    |
 
 ### 2.2 页面内区域、弹窗（不是独立路由）
 
@@ -96,6 +96,7 @@
 ```text
 /（日志）
   ├─ 点“开始扫描基质 / 停止扫描基质” → POST /api/start_scanning → 后端切换扫描（同一接口负责开始与停止）
+  ├─ 点“前往云终末地” → 在浏览器打开 https://endfield.hypergryph.com/cloud（不调用后端接口）
   ├─ 日志：/ws/logs；事件：/ws/events 的 profiles_changed → 刷新账号数据
   └─ “识别有误？”弹窗：清空当前账号数据 / 重置全局设置 / 反馈
 
@@ -125,6 +126,7 @@
    - “清空宝藏基质数据” → `clearProfileData()`，只清空**当前账号**的 `treasure_matrix` 与 `weapon_priorities`，不删除账号，也不清空全局设置或自定义基质定义。
    - “重置所有设置到默认值” → `POST /api/config/reset`，重置全局 `UserSetting`（自定义基质定义随配置清空），并剪除各账号中指向已不存在自定义基质的引用。
    - 两个操作均不可撤销。
+7. **前往云终末地**：日志页“开始扫描基质”右侧的链接，指向 `https://endfield.hypergryph.com/cloud`，在浏览器中打开；不调用后端接口。
 
 ### 3.3 宝藏基质页的三个面板
 
@@ -239,6 +241,7 @@
 | “等级比较方式”：依次比对（A → B → C） / 和值比对（A + B + C） / 冷却脂消耗 / 概率和值                                                               | `same_type_keep_best_mode`：`sequential` / `sum` / `grease` / `weighted_sum`                                                                                                                                                                                            | 也用于重合检测弹窗的“一键选择”（`/api/profiles/compare_levels`）。                                                                                                                                                                                                                            |
 | “扫描前跳过已处理过的基质”：跳过已锁定的基质 / 跳过已弃用的基质                                                                                     | `skip_locked_essence` / `skip_deprecated_essence`                                                                                                                                                                                                                       | 每页扫描前识别卡片左下角锁定/弃用角标，直接跳过而不点击识别。被跳过的基质不占数量上限、不参与冗余清理，也不会被规则解锁或取消弃用。与“非无瑕基质处理方式”是完全不同的机制。                                                                                                                   |
 | “启用自动翻页扫描” / “修复翻页后网格行偏移”                                                                                                         | `auto_page_flip` / `fix_grid_row_offset_after_page_flip`                                                                                                                                                                                                                | 后一项只在自动翻页开启时显示；滚动过量修正的实验开关已从前端移除，`fix_page_flip_overscroll` 在迁移到 v12 时强制关闭。                                                                                                                                                                        |
+| “点击基质后的等待时间”：Windows 客户端 / 云·终末地浏览器（各含 -100 / -50 / 当前值输入框 / +50 / +100 / 恢复默认）                                  | `scan_click_delay_ms_windows` / `scan_click_delay_ms_cloud`                                                                                                                                                                                                             | 两类窗口分别配置，默认 300ms，范围 0~5000ms；点击按钮即时提交，手动输入约 500ms 防抖后提交（失焦、离开页面或关闭窗口立即提交）；修改后从下一次扫描开始生效。                                                                                                                                  |
 
 ### 5.3 基质操作规则
 

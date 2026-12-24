@@ -77,6 +77,27 @@ def test_window_target_exists(bound_manager):
     mock_find.assert_called_once_with([SPEC])
 
 
+def test_content_kind_reports_native_window_source(bound_manager):
+    """Windows 原生客户端来源报告为整个客户区。"""
+    manager, _window, _mock_find = bound_manager
+    assert manager.content_kind is WindowContentKind.CLIENT
+
+
+def test_content_kind_reports_cloud_window_source(bound_cloud_manager):
+    """云浏览器来源报告为网页视口。"""
+    manager, _window, _mock_find = bound_cloud_manager
+    assert manager.content_kind is WindowContentKind.BROWSER_VIEWPORT
+
+
+def test_content_kind_is_none_without_bound_window():
+    manager = WindowManager([SPEC])
+    with patch(
+        "endfield_essence_recognizer.core.window.manager.get_supported_window",
+        return_value=None,
+    ):
+        assert manager.content_kind is None
+
+
 def test_window_lookup_retries_until_bound(window):
     manager = WindowManager([SPEC])
     with patch(

@@ -854,6 +854,74 @@
               </v-alert>
             </div>
           </v-expand-transition>
+
+          <v-divider class="my-4" />
+
+          <h2>点击基质后的等待时间</h2>
+          <v-alert border="start" class="mb-4" type="info" variant="tonal">
+            <div>点击基质后等待信息面板加载，再截图识别。</div>
+            <div>
+              Windows
+              客户端与云·终末地浏览器分别配置；网络不佳或电脑性能受限导致识别错位时，可适当调大。
+            </div>
+            <div>{{ scanClickDelayHint }}</div>
+          </v-alert>
+
+          <h3 class="text-subtitle-1 mb-2">Windows 客户端</h3>
+          <v-row align="center">
+            <v-col cols="12">
+              <div class="d-flex align-center flex-wrap ga-2">
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(-100)">-100</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(-50)">-50</v-btn>
+                <v-text-field
+                  class="mx-2"
+                  density="compact"
+                  hide-details
+                  label="当前值（可手动修改）"
+                  :max="SCAN_CLICK_DELAY_MAX_MS"
+                  :min="SCAN_CLICK_DELAY_MIN_MS"
+                  :model-value="scanClickDelayWindowsInput"
+                  style="max-width: 220px"
+                  suffix="ms"
+                  type="number"
+                  variant="outlined"
+                  @blur="commitScanClickDelayWindows()"
+                  @update:model-value="onScanClickDelayWindowsInput"
+                />
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(50)">+50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayWindows(100)">+100</v-btn>
+                <v-btn variant="text" @click="resetScanClickDelayWindows">恢复默认</v-btn>
+              </div>
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 mt-4 mb-2">云·终末地浏览器</h3>
+          <v-row align="center">
+            <v-col cols="12">
+              <div class="d-flex align-center flex-wrap ga-2">
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(-100)">-100</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(-50)">-50</v-btn>
+                <v-text-field
+                  class="mx-2"
+                  density="compact"
+                  hide-details
+                  label="当前值（可手动修改）"
+                  :max="SCAN_CLICK_DELAY_MAX_MS"
+                  :min="SCAN_CLICK_DELAY_MIN_MS"
+                  :model-value="scanClickDelayCloudInput"
+                  style="max-width: 220px"
+                  suffix="ms"
+                  type="number"
+                  variant="outlined"
+                  @blur="commitScanClickDelayCloud()"
+                  @update:model-value="onScanClickDelayCloudInput"
+                />
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(50)">+50</v-btn>
+                <v-btn variant="tonal" @click="adjustScanClickDelayCloud(100)">+100</v-btn>
+                <v-btn variant="text" @click="resetScanClickDelayCloud">恢复默认</v-btn>
+              </div>
+            </v-col>
+          </v-row>
         </v-expansion-panel-text>
       </v-expansion-panel>
 
@@ -1370,6 +1438,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 import ItemIcon from '@/components/ItemIcon.vue'
+import {
+  SCAN_CLICK_DELAY_DEFAULT_MS,
+  SCAN_CLICK_DELAY_MAX_MS,
+  SCAN_CLICK_DELAY_MIN_MS,
+  useScanClickDelay,
+} from '@/composables/useScanClickDelay'
 import { setScanningStatusPolling, useScanningStatus } from '@/composables/useScanningStatus'
 import { type SoundEvent, useSoundPreview } from '@/composables/useSoundPreview'
 import { useSoundSettings } from '@/composables/useSoundSettings'
@@ -1445,6 +1519,36 @@ function newCustomStat(): CustomStat {
 
 type TreasureMatchMode = 'only' | 'all' | 'any' | 'sum'
 type SumMode = 'level' | 'weighted' | 'grease'
+
+const {
+  windows: {
+    input: scanClickDelayWindowsInput,
+    value: scanClickDelayWindowsMs,
+    commit: commitScanClickDelayWindows,
+    onInput: onScanClickDelayWindowsInput,
+    adjust: adjustScanClickDelayWindows,
+    reset: resetScanClickDelayWindows,
+  },
+  cloud: {
+    input: scanClickDelayCloudInput,
+    value: scanClickDelayCloudMs,
+    commit: commitScanClickDelayCloud,
+    onInput: onScanClickDelayCloudInput,
+    adjust: adjustScanClickDelayCloud,
+    reset: resetScanClickDelayCloud,
+  },
+  load: loadScanClickDelay,
+  flushPending: flushScanClickDelay,
+  hasPending: hasPendingScanClickDelay,
+  dispose: disposeScanClickDelay,
+} = useScanClickDelay()
+
+const scanClickDelayHint = `默认 ${SCAN_CLICK_DELAY_DEFAULT_MS} 毫秒，范围 ${SCAN_CLICK_DELAY_MIN_MS}~${SCAN_CLICK_DELAY_MAX_MS} 毫秒，修改后从下一次扫描开始生效。`
+
+/** 配置是否已成功加载；未加载完成时不得把默认值整份写回后端。 */
+let configLoaded = false
+let settingsUnmounted = false
+let stopConfigWatch: (() => void) | null = null
 
 const selectedWeaponIds = ref<string[]>([])
 const treasureEssenceStats = ref<CustomStat[]>([])
@@ -1789,6 +1893,8 @@ const config = computed(() => {
     non_five_star_behavior: nonFiveStarBehavior.value,
     auto_page_flip: autoPageFlip.value,
     fix_grid_row_offset_after_page_flip: fixGridRowOffsetAfterPageFlip.value,
+    scan_click_delay_ms_windows: scanClickDelayWindowsMs.value,
+    scan_click_delay_ms_cloud: scanClickDelayCloudMs.value,
     skip_locked_essence: skipLockedEssence.value,
     skip_deprecated_essence: skipDeprecatedEssence.value,
     // window_last_* 由程序在退出时写入，客户端不提交，避免用加载时的旧值覆盖新尺寸
@@ -1885,6 +1991,8 @@ async function getConfig() {
     non_five_star_behavior,
     auto_page_flip,
     fix_grid_row_offset_after_page_flip,
+    scan_click_delay_ms_windows,
+    scan_click_delay_ms_cloud,
     skip_locked_essence,
     skip_deprecated_essence,
     window_size_mode,
@@ -1950,6 +2058,7 @@ async function getConfig() {
   nonFiveStarBehavior.value = non_five_star_behavior || 'process'
   autoPageFlip.value = auto_page_flip !== undefined ? auto_page_flip : true
   fixGridRowOffsetAfterPageFlip.value = fix_grid_row_offset_after_page_flip !== false
+  loadScanClickDelay(scan_click_delay_ms_windows, scan_click_delay_ms_cloud)
   skipLockedEssence.value = skip_locked_essence === true
   skipDeprecatedEssence.value = skip_deprecated_essence === true
   windowSizeMode.value =
@@ -2042,14 +2151,44 @@ function normalizeUpdateFlow(value: string | undefined, legacyMirror: string | u
   return 'github'
 }
 
-async function postConfig() {
+async function postConfig(options?: { keepalive?: boolean }) {
   await fetch(`/api/config`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ ...config.value, sound_enabled: soundEnabled.value }),
+    keepalive: options?.keepalive === true,
   })
+}
+
+function startConfigWatch() {
+  stopConfigWatcher()
+  stopConfigWatch = watch(
+    config,
+    () => {
+      void postConfig()
+    },
+    { deep: true },
+  )
+}
+
+function stopConfigWatcher() {
+  stopConfigWatch?.()
+  stopConfigWatch = null
+}
+
+/** 页面真正卸载（含直接关闭窗口）时用 keepalive 补提交防抖中的输入。 */
+function handlePageHide() {
+  if (!configLoaded || settingsUnmounted) return
+  if (!hasPendingScanClickDelay()) return
+  // 先停 watcher，避免 flush 修改配置后 watcher 再发一次重复的 POST。
+  stopConfigWatcher()
+  if (flushScanClickDelay()) {
+    void postConfig({ keepalive: true })
+  }
+  // pagehide 可能只是进入 bfcache 而非真正卸载，恢复监听继续自动保存。
+  startConfigWatch()
 }
 
 /** 按当前选择的模式把窗口调整为对应尺寸，无需重启程序。 */
@@ -2124,11 +2263,33 @@ async function startPolling() {
   poll()
 }
 
+onMounted(() => {
+  window.addEventListener('pagehide', handlePageHide)
+})
+
 onMounted(async () => {
   await Promise.all([loadBuiltinSounds(), getConfig()])
+  // 卸载后才加载完成的配置不再装 watcher/轮询，避免残留监听继续保存。
+  if (settingsUnmounted) return
+  configLoaded = true
   // 先装 watcher，避免首轮武器数量请求等待期间改设置却不会保存
-  watch(config, postConfig, { deep: true })
+  startConfigWatch()
   await startPolling()
+})
+
+onUnmounted(() => {
+  settingsUnmounted = true
+  window.removeEventListener('pagehide', handlePageHide)
+  stopConfigWatcher()
+  if (!configLoaded) {
+    // 配置未加载完成（或加载失败）时不能用默认值整份回写。
+    disposeScanClickDelay()
+    return
+  }
+  // 防抖等待期间离开页面时补提交，避免刚输入的值丢失；watcher 已停止，只保存一次。
+  if (flushScanClickDelay()) {
+    void postConfig()
+  }
 })
 </script>
 

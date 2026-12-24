@@ -383,7 +383,7 @@
 ### 6.1 物理坐标、逻辑坐标与 1080p 基准
 
 - **物理坐标**：游戏内容区的像素坐标。原生 Windows 客户端取整个**客户区**（不含标题栏/边框）；云·终末地取 Chromium 的 `Chrome_RenderWidgetHostHWND` 子窗口，即当前标签页的**网页视口**（不含标签栏、地址栏和书签栏）。`WindowManager.get_client_size` 在原生模式返回客户区尺寸、在云模式返回视口尺寸；原生截图用 `win32ui` 对客户区做 BitBlt，云模式用 `PrintWindow` 直接捕获视口子窗口；点击/拖动仍由 `pyautogui` 以屏幕坐标执行，先按窗口客户区原点、再按视口偏移换算。`core/window/windows_utils.py` 负责这些。
-- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含且排除「官方网站」，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
+- **游戏窗口来源与任务内绑定**：`core/window/spec.py` 定义 `Endfield`（精确标题，客户区）和 `云·终末地`（`Chrome_WidgetWin_1` 类名 + 标题包含，浏览器视口）两种来源。`WindowManager` 在每次任务首次访问时按窗口 Z 序选中当前最上层的匹配窗口并固定下来；同一任务内窗口关闭或标题变化就直接报告不可用，不会中途切到另一个游戏窗口。`get_game_window_manager` 不再全局缓存，保证每个新任务重新选择来源。
 - **云·终末地任务准备**：扫描、单次识别、自动抢单的引擎工厂（`get_*_engine_factory_dep`）返回延迟构造器；只有 `ScannerService` 确认真正启动任务时才调用构造器，先调用 `WindowManager.prepare_for_automation`，再计算分辨率 profile 并构造引擎。准备会把云浏览器网页视口调整为 **1280×720**：先恢复最小化/最大化窗口，全屏时激活并长按带扫描码的 `Esc` 退出，再按实测边距循环调整客户区，并把窗口移回显示器工作区。停止扫描、重复触发、运行中的单次识别以及监控 `/screenshot` 与普通截图保存都不触发调整。调整失败抛 `UnsupportedResolutionError`，任务不会在错误尺寸下继续。`core/window/browser.py` 负责这些。
 - **逻辑坐标**：缩放适配后的坐标。`ScalingImageSource` 先截物理全帧，再缩放到逻辑尺寸；所有布局 ROI、网格点击坐标、拖拽/滚动条检测位置、`ResolutionProfile.RESOLUTION` 都在逻辑坐标中。`ScalingWindowActions` 把逻辑点击/拖动换回物理坐标；`progressive_drag` 的入参与返回值在逻辑像素，内部换算物理步长，再把实际距离换回逻辑。
 - **缩放公式**（`core/window/scaling.py::compute_logical_size`）：
@@ -403,7 +403,7 @@
 ### 6.2 自动翻页与扫描循环
 
 - `auto_page_flip` 默认 `True`。依赖注入 `get_scanner_engine_factory_dep` 在真正启动时按该开关选 `DraggableScannerEngine` 或基础 `ScannerEngine`；`DraggableScannerEngine` 内部也再次读取该开关，关闭时回退到父类单页逻辑。
-- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待 0.3s → 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
+- 基础单页扫描：`ScannerEngine._execute_grid_scan` 先校准本页有效网格 Y（见 6.4）并检测卡片占用，再按 `essence_icon_x_list × 有效行坐标` 逐格“点击 → 等待点击延迟（按当前绑定窗口来源取 `scan_click_delay_ms_windows` 或 `scan_click_delay_ms_cloud`，默认 300ms，分片等待并响应停止事件）→ 识别 → 分类/认领/日志/动作”。只扫当前页；关闭 `fix_grid_row_offset_after_page_flip` 时退回配置网格。末尾空位不点击。
 - 自动翻页：`DraggableScannerEngine` 逐页循环，`page_count` 从 1 开始，`max_pages=100` 防无限循环。每页开始检测角标；非首页先处理首行/末页；扫完当前页后如有必要执行渐进拖动翻页；到列表底部时，下一页按“最后一页”处理并结束。
 - **卡片占用与末尾空位**（`core/scanner/page_occupancy.py`、`_inspect_page_occupancy`）：每页开始（有效网格校准后）截整帧，按每格中心 patch 的亮白底板占比与平均亮度把格子分为 `occupied` / `empty` / `uncertain`；行优先遇到**第一个高置信空位**后，本行剩余格与后续行都按末尾空位处理：不点击、不识别、不计数，并令 `page_is_last=True`，本页扫完即停、不再翻页。整页没有占用（含全黑/截图失败）或首个空位之后又出现占用时，`available=False` 并保守按全网格点击；过冲 3/4 行校正后重新检测。空位判定与阈值见 `page_occupancy.py` 模块 docstring。
 - 自动翻页引擎的每页处理（每页开始前先校准有效网格 Y，见 6.4；`page_is_last = scroll_last_page or occupancy.end_of_list`）：
@@ -543,6 +543,8 @@
 | `auto_page_flip` | `true` | 自动翻页；关闭只扫当前页，选用基础 `ScannerEngine` |
 | `fix_grid_row_offset_after_page_flip` | `true` | 每页暗带校准有效网格 Y（首屏/单页也校准；无实测锚点时失败或 >±50% 行高回退配置网格；末页用实测净位移锚定行对齐）+ 翻页后行对齐；拖动已判定到底时不执行翻页后拖动对齐；清理回访复用扫描期记录的页偏移 |
 | `fix_page_flip_overscroll` | `false` | 非首页/非末页首行全重复时，3/4 行微调并重扫首行；只回滚清理账本；前端开关已移除，迁移到 v12 时强制关闭 |
+| `scan_click_delay_ms_windows` | `300` | Windows 原生客户端点击基质卡片后、识别前等待界面加载的时间（毫秒，0–5000）；单页扫描、自动翻页扫描、单行扫描与冗余清理回访共用；扫描开始时取配置快照，修改后下一次扫描生效；等待按片检查停止事件，等待期间按停止会中止当前格 |
+| `scan_click_delay_ms_cloud` | `300` | 云·终末地浏览器窗口的点击等待（毫秒，0–5000）；与 Windows 客户端设置独立，由任务内绑定的窗口来源 `WindowContentKind.BROWSER_VIEWPORT` 选择；其余等待与停止语义同 Windows 字段 |
 | `skip_locked_essence` | `false` | 扫描前跳过“已锁定”角标（不点击、不识别）；单次识别不适用 |
 | `skip_deprecated_essence` | `false` | 扫描前跳过“已弃用”角标（不点击、不识别）；单次识别不适用 |
 

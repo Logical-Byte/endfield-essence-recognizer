@@ -6,6 +6,16 @@
         <v-btn :color="isScanning ? 'warning' : 'primary'" @click="toggleScanning">
           {{ isScanning ? '停止扫描基质' : '开始扫描基质' }}
         </v-btn>
+        <v-btn
+          append-icon="mdi-open-in-new"
+          color="primary"
+          href="https://endfield.hypergryph.com/cloud"
+          rel="noopener noreferrer"
+          target="_blank"
+          variant="text"
+        >
+          前往云终末地
+        </v-btn>
         <v-spacer />
         <v-btn
           color="info"

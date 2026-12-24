@@ -54,7 +54,6 @@ CLOUD_GAME_WINDOW_SPEC = GameWindowSpec(
     title_match=WindowTitleMatch.CONTAINS,
     class_name="Chrome_WidgetWin_1",
     content_kind=WindowContentKind.BROWSER_VIEWPORT,
-    title_excludes=("官方网站",),
 )
 """Chromium 浏览器中的云·终末地窗口。"""
 

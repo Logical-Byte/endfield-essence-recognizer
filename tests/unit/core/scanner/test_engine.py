@@ -34,6 +34,7 @@ from endfield_essence_recognizer.core.scanner.models import (
     EssenceQuality,
     EvaluationResult,
 )
+from endfield_essence_recognizer.core.window.spec import WindowContentKind
 from endfield_essence_recognizer.schemas.user_setting import (
     EssenceStats,
     UserSetting,
@@ -64,6 +65,7 @@ class MockWindowActions:
         self._target_exists = True
         self._target_is_active = True
         self.click_calls = []
+        self.wait_calls: list[float] = []
 
     @property
     def target_exists(self) -> bool:
@@ -86,7 +88,19 @@ class MockWindowActions:
         self.click_calls.append((relative_x, relative_y))
 
     def wait(self, seconds: float) -> None:
-        pass
+        self.wait_calls.append(seconds)
+
+
+class _StopDuringWaitActions(MockWindowActions):
+    """第一次 wait 时设置停止事件，模拟等待期间用户按停止。"""
+
+    def __init__(self, stop_event: threading.Event):
+        super().__init__()
+        self._stop_event = stop_event
+
+    def wait(self, seconds: float) -> None:
+        super().wait(seconds)
+        self._stop_event.set()
 
 
 @pytest.fixture
@@ -203,6 +217,101 @@ def test_scanner_engine_execution(
 
     # Check if recognition happened
     mock_scanner_context.attr_recognizer.recognize_roi.assert_called()
+
+
+@pytest.mark.parametrize(
+    ("window_content_kind", "delay_field", "delay_ms", "expected_seconds"),
+    [
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 0, 0.0),
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 1234, 1.234),
+        (WindowContentKind.CLIENT, "scan_click_delay_ms_windows", 5000, 5.0),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 0, 0.0),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 1234, 1.234),
+        (WindowContentKind.BROWSER_VIEWPORT, "scan_click_delay_ms_cloud", 5000, 5.0),
+    ],
+)
+def test_scanner_engine_uses_configured_click_delay(
+    mock_scanner_context,
+    mock_user_setting_manager,
+    mock_profile,
+    window_content_kind,
+    delay_field,
+    delay_ms,
+    expected_seconds,
+):
+    """点击延迟按窗口来源取值，覆盖 0/中间值/上限。"""
+    setting = UserSetting(
+        scan_click_delay_ms_windows=300,
+        scan_click_delay_ms_cloud=300,
+    )
+    setattr(setting, delay_field, delay_ms)
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    class _NoWindowWaitActions(MockWindowActions):
+        """窗口已在目标状态，不产生激活/显示等待，只统计点击基质后的等待。"""
+
+        def restore(self) -> bool:
+            return False
+
+        def activate(self) -> bool:
+            return False
+
+        def show(self) -> bool:
+            return False
+
+    window_actions = _NoWindowWaitActions()
+    engine = ScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+        window_content_kind=window_content_kind,
+    )
+
+    engine.execute(threading.Event())
+
+    assert window_actions.click_calls == [(100, 200)]
+    assert sum(window_actions.wait_calls) == pytest.approx(expected_seconds)
+    if expected_seconds == 0:
+        assert window_actions.wait_calls == []
+    else:
+        assert window_actions.wait_calls
+        assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
+
+
+def test_scan_current_page_stops_when_stop_requested_during_click_wait(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """等待期间按停止后不再识别，且不必等满配置的 5 秒。"""
+    stop_event = threading.Event()
+    window_actions = _StopDuringWaitActions(stop_event)
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=window_actions,
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    recognized = []
+    monkeypatch.setattr(
+        scanner_engine_module,
+        "recognize_essence",
+        lambda *_args: recognized.append(True),
+    )
+
+    engine._scan_current_page(
+        stop_event,
+        UserSetting(scan_click_delay_ms_windows=5000),
+        [100],
+        [200],
+        start_row_index=0,
+    )
+
+    assert stop_event.is_set()
+    assert window_actions.click_calls == [(100, 200)]
+    assert window_actions.wait_calls == [pytest.approx(0.1)]
+    assert recognized == []
 
 
 def test_scanner_engine_stop_event(
@@ -404,6 +513,52 @@ def test_scanner_engine_screenshot_count(
 
     # check_scene + 每页卡片占用检测 + recognize_essence；单行网格无法校准暗带，不额外截图
     assert image_source.screenshot.call_count == 3
+
+
+def test_draggable_scan_passes_snapshot_to_page_scans(
+    mock_scanner_context, mock_user_setting_manager, mock_profile, monkeypatch
+):
+    """翻页扫描调用单行/整页扫描时传入的是扫描开始时的同一配置快照。"""
+    setting = UserSetting(auto_page_flip=True, scan_click_delay_ms_windows=777)
+    mock_user_setting_manager.get_user_setting.return_value = setting
+
+    mock_profile.essence_icon_x_list = [100]
+    mock_profile.essence_icon_y_list = [200, 300]
+    mock_profile.DRAG_START_POS = Point(100, 900)
+    mock_profile.DRAG_END_POS = Point(100, 100)
+    mock_profile.SCROLLBAR_CHECK_POS = None
+
+    engine = DraggableScannerEngine(
+        ctx=mock_scanner_context,
+        image_source=MockImageSource(),
+        window_actions=MockWindowActions(),
+        user_setting_manager=mock_user_setting_manager,
+        profile=mock_profile,
+    )
+    scan_page = MagicMock()
+    scan_row = MagicMock(return_value=False)
+    monkeypatch.setattr(scanner_engine_module, "check_scene", lambda *_args: True)
+    monkeypatch.setattr(engine, "_scan_current_page", scan_page)
+    monkeypatch.setattr(engine, "_scan_single_row", scan_row)
+    monkeypatch.setattr(
+        engine,
+        "_progressive_drag",
+        MagicMock(side_effect=[(800, False), (100, True)]),
+    )
+    monkeypatch.setattr(engine, "_align_grid_rows_after_drag", MagicMock())
+    monkeypatch.setattr(
+        engine, "_check_scrollbar_at_bottom", MagicMock(return_value=False)
+    )
+
+    engine.execute(threading.Event())
+
+    assert mock_user_setting_manager.get_user_setting.call_count == 1
+    assert scan_page.called
+    assert scan_row.called
+    for call in scan_page.call_args_list:
+        assert call.args[1] is setting
+    for call in scan_row.call_args_list:
+        assert call.args[2] is setting
 
 
 @pytest.mark.parametrize(
@@ -1260,10 +1415,11 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
+    setting = UserSetting(scan_click_delay_ms_windows=432)
     result = engine._scan_single_row(
         0,
         threading.Event(),
-        mock_user_setting_manager.get_user_setting(),
+        setting,
         mock_profile.essence_icon_x_list,
         mock_profile.essence_icon_y_list,
         {(0, 0): SkipMarkerLabel.LOCKED},
@@ -1271,6 +1427,8 @@ def test_skip_marked_scan_single_row_skips_locked_columns(
 
     # 只点击并识别了未锁定的第 2 列
     assert window_actions.click_calls == [(200, 200)]
+    assert sum(window_actions.wait_calls) == pytest.approx(0.432)
+    assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
     assert len(recognized) == 1
     # 跳过的格子不参与重复判定
     assert result is False
@@ -2270,9 +2428,10 @@ def test_scan_current_page_skips_empty_tail_cells(
         scanner_engine_module, "recognize_essence", fake_recognize_essence
     )
 
+    setting = UserSetting(scan_click_delay_ms_windows=876)
     engine._scan_current_page(
         threading.Event(),
-        mock_user_setting_manager.get_user_setting(),
+        setting,
         [100, 200, 300],
         [200, 355],
         start_row_index=0,
@@ -2280,6 +2439,8 @@ def test_scan_current_page_skips_empty_tail_cells(
     )
 
     assert window_actions.click_calls == [(100, 200), (200, 200)]
+    assert sum(window_actions.wait_calls) == pytest.approx(1.752)
+    assert all(0 < seconds <= 0.1 + 1e-9 for seconds in window_actions.wait_calls)
 
 
 def test_occupancy_recomputed_after_overscroll_correction(
