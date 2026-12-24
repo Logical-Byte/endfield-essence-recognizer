@@ -104,6 +104,8 @@
                 hide-details
                 label="满足方式"
               >
+                <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
+                <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                 <v-radio value="only">
                   <template #label>
                     <div>
@@ -143,8 +145,6 @@
                     </div>
                   </template>
                 </v-radio>
-                <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
-                <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                 <v-radio label="三项相加：按整体水平判定" value="sum" />
               </v-radio-group>
             </v-col>
@@ -199,6 +199,17 @@
 
           <v-expand-transition>
             <div v-if="highLevelTreasureMatchMode === 'only'">
+              <v-switch
+                v-model="highLevelTreasureOnlyRequireAllStatTypes"
+                color="primary"
+                density="comfortable"
+                :disabled="!highLevelTreasureEnabled"
+                hide-details
+                label="要求三项属性齐全（基础/附加/技能）"
+              />
+              <div class="text-caption text-medium-emphasis mb-2">
+                关闭：只要求勾选的类型存在且达标；开启：还要求三种属性类型都存在（未勾选的类型只要求存在）。
+              </div>
               <v-switch
                 v-model="highLevelTreasureOnlyRequireAllEntries"
                 color="primary"
@@ -529,6 +540,8 @@
                         hide-details
                         label="满足方式"
                       >
+                        <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
+                        <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                         <v-radio value="only">
                           <template #label>
                             <div>
@@ -577,8 +590,6 @@
                             </div>
                           </template>
                         </v-radio>
-                        <v-radio label="和：三项齐全且全部 ≥ 设定值" value="all" />
-                        <v-radio label="或：任一项 ≥ 设定值(推荐)" value="any" />
                         <v-radio label="三项相加：按整体水平判定" value="sum" />
                       </v-radio-group>
                     </v-col>
@@ -630,6 +641,16 @@
 
                   <v-expand-transition>
                     <div v-if="nonFiveStarHighLevelMatchMode === 'only'">
+                      <v-switch
+                        v-model="nonFiveStarHighLevelOnlyRequireAllStatTypes"
+                        color="primary"
+                        density="comfortable"
+                        hide-details
+                        label="要求三项属性齐全（基础/附加/技能）"
+                      />
+                      <div class="text-caption text-medium-emphasis mb-2">
+                        关闭：只要求勾选的类型存在且达标；开启：还要求三种属性类型都存在（未勾选的类型只要求存在）。
+                      </div>
                       <v-switch
                         v-model="nonFiveStarHighLevelOnlyRequireAllEntries"
                         color="primary"
@@ -1624,6 +1645,7 @@ const highLevelTreasureOnlyCheckAttribute = ref(true)
 const highLevelTreasureOnlyCheckSecondary = ref(true)
 const highLevelTreasureOnlyCheckSkill = ref(true)
 const highLevelTreasureOnlyRequireAllEntries = ref(false)
+const highLevelTreasureOnlyRequireAllStatTypes = ref(false)
 const highLevelTreasureAnyRequireAllStatTypes = ref(false)
 const highLevelTreasureSumRequireAllStatTypes = ref(false)
 const nonFiveStarSeparateHighLevelSettings = ref(false)
@@ -1639,6 +1661,7 @@ const nonFiveStarHighLevelOnlyCheckAttribute = ref(true)
 const nonFiveStarHighLevelOnlyCheckSecondary = ref(true)
 const nonFiveStarHighLevelOnlyCheckSkill = ref(true)
 const nonFiveStarHighLevelOnlyRequireAllEntries = ref(false)
+const nonFiveStarHighLevelOnlyRequireAllStatTypes = ref(false)
 const nonFiveStarHighLevelAnyRequireAllStatTypes = ref(false)
 const nonFiveStarHighLevelSumRequireAllStatTypes = ref(false)
 const sameTypeTreasureLimitEnabled = ref(false)
@@ -1980,6 +2003,7 @@ const config = computed(() => {
     high_level_treasure_only_check_secondary: highLevelTreasureOnlyCheckSecondary.value,
     high_level_treasure_only_check_skill: highLevelTreasureOnlyCheckSkill.value,
     high_level_treasure_only_require_all_entries: highLevelTreasureOnlyRequireAllEntries.value,
+    high_level_treasure_only_require_all_stat_types: highLevelTreasureOnlyRequireAllStatTypes.value,
     high_level_treasure_any_require_all_stat_types: highLevelTreasureAnyRequireAllStatTypes.value,
     high_level_treasure_sum_require_all_stat_types: highLevelTreasureSumRequireAllStatTypes.value,
     non_five_star_separate_high_level_settings: nonFiveStarSeparateHighLevelSettings.value,
@@ -2011,6 +2035,8 @@ const config = computed(() => {
     non_five_star_high_level_only_check_skill: nonFiveStarHighLevelOnlyCheckSkill.value,
     non_five_star_high_level_only_require_all_entries:
       nonFiveStarHighLevelOnlyRequireAllEntries.value,
+    non_five_star_high_level_only_require_all_stat_types:
+      nonFiveStarHighLevelOnlyRequireAllStatTypes.value,
     non_five_star_high_level_any_require_all_stat_types:
       nonFiveStarHighLevelAnyRequireAllStatTypes.value,
     non_five_star_high_level_sum_require_all_stat_types:
@@ -2075,6 +2101,7 @@ async function getConfig() {
     high_level_treasure_only_check_secondary,
     high_level_treasure_only_check_skill,
     high_level_treasure_only_require_all_entries,
+    high_level_treasure_only_require_all_stat_types,
     high_level_treasure_any_require_all_stat_types,
     high_level_treasure_sum_require_all_stat_types,
     non_five_star_separate_high_level_settings,
@@ -2090,6 +2117,7 @@ async function getConfig() {
     non_five_star_high_level_only_check_secondary,
     non_five_star_high_level_only_check_skill,
     non_five_star_high_level_only_require_all_entries,
+    non_five_star_high_level_only_require_all_stat_types,
     non_five_star_high_level_any_require_all_stat_types,
     non_five_star_high_level_sum_require_all_stat_types,
     same_type_treasure_limit_enabled,
@@ -2147,6 +2175,8 @@ async function getConfig() {
   highLevelTreasureOnlyCheckSkill.value = high_level_treasure_only_check_skill !== false
   highLevelTreasureOnlyRequireAllEntries.value =
     high_level_treasure_only_require_all_entries === true
+  highLevelTreasureOnlyRequireAllStatTypes.value =
+    high_level_treasure_only_require_all_stat_types === true
   highLevelTreasureAnyRequireAllStatTypes.value =
     high_level_treasure_any_require_all_stat_types === true
   highLevelTreasureSumRequireAllStatTypes.value =
@@ -2169,6 +2199,8 @@ async function getConfig() {
   nonFiveStarHighLevelOnlyCheckSkill.value = non_five_star_high_level_only_check_skill !== false
   nonFiveStarHighLevelOnlyRequireAllEntries.value =
     non_five_star_high_level_only_require_all_entries === true
+  nonFiveStarHighLevelOnlyRequireAllStatTypes.value =
+    non_five_star_high_level_only_require_all_stat_types === true
   nonFiveStarHighLevelAnyRequireAllStatTypes.value =
     non_five_star_high_level_any_require_all_stat_types === true
   nonFiveStarHighLevelSumRequireAllStatTypes.value =
