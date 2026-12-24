@@ -4,7 +4,12 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from endfield_essence_recognizer.core.layout.base import ResolutionProfile
+from endfield_essence_recognizer.core.layout.base import (
+    Point,
+    Region,
+    ResolutionProfile,
+)
+from endfield_essence_recognizer.core.layout.res_1080p import Resolution1080p
 from endfield_essence_recognizer.schemas.screenshot import (
     ImageFormat,
     ScreenshotSaveFormat,
@@ -65,9 +70,6 @@ async def test_capture_as_data_uri_inactive(screenshot_service, mock_window_mana
 
 @pytest.mark.asyncio
 async def test_capture_and_save_success(screenshot_service, mock_window_manager):
-    mock_res_profile = MagicMock(spec=ResolutionProfile)
-    mock_res_profile.MASK_ESSENCE_REGION_UID = MagicMock()
-    mock_res_profile.MASK_ESSENCE_REGION_CURRENCY = MagicMock()
     mock_dir = Path("/mock/dir")
 
     with (
@@ -80,7 +82,7 @@ async def test_capture_and_save_success(screenshot_service, mock_window_manager)
     ):
         full_path, file_name = await screenshot_service.capture_and_save(
             screenshot_dir=mock_dir,
-            resolution_profile=mock_res_profile,
+            resolution_profile=Resolution1080p(),
             should_focus=True,
             post_process=True,
             title="Test",
@@ -92,6 +94,34 @@ async def test_capture_and_save_success(screenshot_service, mock_window_manager)
         mock_window_manager.activate.assert_called_once()
         mock_mask.assert_called()  # Should call for UID and Currency
         mock_save.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_capture_and_save_scales_mask_regions_to_physical_image(
+    screenshot_service, mock_window_manager, tmp_path
+):
+    mock_window_manager.screenshot.return_value = np.full(
+        (720, 1280, 3), 255, dtype=np.uint8
+    )
+
+    with (
+        patch("endfield_essence_recognizer.services.screenshot_service.save_image"),
+        patch(
+            "endfield_essence_recognizer.services.screenshot_service.mask_region"
+        ) as mock_mask,
+    ):
+        await screenshot_service.capture_and_save(
+            screenshot_dir=tmp_path,
+            resolution_profile=Resolution1080p(),
+            should_focus=False,
+            post_process=True,
+        )
+
+    assert mock_mask.call_count == 2
+    uid_region = mock_mask.call_args_list[0].args[1]
+    currency_region = mock_mask.call_args_list[1].args[1]
+    assert uid_region == Region(Point(0, 693), Point(180, 720))
+    assert currency_region == Region(Point(893, 13), Point(1207, 47))
 
 
 @pytest.mark.asyncio

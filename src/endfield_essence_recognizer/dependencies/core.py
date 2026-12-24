@@ -1,8 +1,11 @@
+from collections.abc import Callable
+
 from fastapi import Depends
 
 from endfield_essence_recognizer.core.delivery_claimer.engine import (
     DeliveryClaimerEngine,
 )
+from endfield_essence_recognizer.core.interfaces import ImageSource, WindowActions
 from endfield_essence_recognizer.core.layout.base import ResolutionProfile
 from endfield_essence_recognizer.core.layout.factory import (
     build_resolution_profile,
@@ -35,6 +38,7 @@ from endfield_essence_recognizer.core.window.scaling import (
 from endfield_essence_recognizer.game_data.static_game_data import StaticGameData
 from endfield_essence_recognizer.services.audio_service import AudioService
 from endfield_essence_recognizer.services.user_setting_manager import UserSettingManager
+from endfield_essence_recognizer.utils.log import logger
 
 from .recognition import (
     get_abandon_status_recognizer_dep,
@@ -57,6 +61,16 @@ from .settings import (
 from .window import get_game_window_manager
 
 
+def _build_resolution_profile(window_manager: WindowManager) -> ResolutionProfile:
+    """根据窗口当前内容区尺寸构造分辨率布局配置。"""
+    w, h = window_manager.get_client_size()
+    source_label = window_manager.source_label
+    if source_label is not None:
+        logger.info("已连接游戏窗口: {} ({}x{})", source_label, w, h)
+    logical_w, logical_h, _ = compute_logical_size(w, h)
+    return build_resolution_profile(logical_w, logical_h)
+
+
 def get_resolution_profile_dep(
     window_manager: WindowManager = Depends(get_game_window_manager),
 ) -> ResolutionProfile:
@@ -67,9 +81,7 @@ def get_resolution_profile_dep(
         WindowNotFoundError: If the target window is not found.
         ValueError: If the screen width or height is not a positive integer.
     """
-    w, h = window_manager.get_client_size()
-    logical_w, logical_h, _ = compute_logical_size(w, h)
-    return build_resolution_profile(logical_w, logical_h)
+    return _build_resolution_profile(window_manager)
 
 
 def get_resolution_profile() -> ResolutionProfile:
@@ -110,20 +122,29 @@ def get_scanner_context_dep(
     )
 
 
-def get_scanner_engine_dep(
-    ctx: ScannerContext = Depends(get_scanner_context_dep),
-    window_manager: WindowManager = Depends(get_game_window_manager),
-    user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
+def _prepare_scaling_components(
+    window_manager: WindowManager,
+) -> tuple[ImageSource, WindowActions, ResolutionProfile]:
+    """在真正启动任务后准备窗口，并创建与该窗口绑定的一组缩放组件。"""
+    window_manager.prepare_for_automation()
+    profile = _build_resolution_profile(window_manager)
+    adapter = WindowActionsAdapter(window_manager)
+    image_source, window_actions = create_scaling_wrappers(adapter, adapter)
+    return image_source, window_actions, profile
+
+
+def _create_scanner_engine(
+    ctx: ScannerContext,
+    window_manager: WindowManager,
+    user_setting_manager: UserSettingManager,
 ) -> ScannerEngine:
     """
-    Get a ScannerEngine instance with scaling middleware.
+    Create a ScannerEngine with scaling middleware.
 
     If auto_page_flip is enabled in user settings, returns a DraggableScannerEngine
     that supports automatic page flipping via drag operations.
     """
-    adapter = WindowActionsAdapter(window_manager)
-    image_source, window_actions = create_scaling_wrappers(adapter, adapter)
+    image_source, window_actions, profile = _prepare_scaling_components(window_manager)
 
     # Check if auto page flip is enabled
     user_setting = user_setting_manager.get_user_setting()
@@ -145,17 +166,32 @@ def get_scanner_engine_dep(
     )
 
 
-def get_one_time_recognition_engine_dep(
+def get_scanner_engine_factory_dep(
     ctx: ScannerContext = Depends(get_scanner_context_dep),
     window_manager: WindowManager = Depends(get_game_window_manager),
     user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
+) -> Callable[[], ScannerEngine]:
+    """返回扫描引擎工厂；只有真正启动任务时才准备窗口并构造引擎。"""
+
+    def factory() -> ScannerEngine:
+        return _create_scanner_engine(
+            ctx=ctx,
+            window_manager=window_manager,
+            user_setting_manager=user_setting_manager,
+        )
+
+    return factory
+
+
+def _create_one_time_recognition_engine(
+    ctx: ScannerContext,
+    window_manager: WindowManager,
+    user_setting_manager: UserSettingManager,
 ) -> OneTimeRecognitionEngine:
     """
-    Get a OneTimeRecognitionEngine instance with scaling middleware.
+    Create a OneTimeRecognitionEngine with scaling middleware.
     """
-    adapter = WindowActionsAdapter(window_manager)
-    image_source, window_actions = create_scaling_wrappers(adapter, adapter)
+    image_source, window_actions, profile = _prepare_scaling_components(window_manager)
     return OneTimeRecognitionEngine(
         ctx=ctx,
         image_source=image_source,
@@ -165,22 +201,33 @@ def get_one_time_recognition_engine_dep(
     )
 
 
-def get_delivery_claimer_engine_dep(
+def get_one_time_recognition_engine_factory_dep(
+    ctx: ScannerContext = Depends(get_scanner_context_dep),
     window_manager: WindowManager = Depends(get_game_window_manager),
-    profile: ResolutionProfile = Depends(get_resolution_profile_dep),
-    delivery_scene_recognizer: DeliverySceneRecognizer = Depends(
-        get_delivery_scene_recognizer_dep
-    ),
-    delivery_job_reward_recognizer: DeliveryJobRewardRecognizer = Depends(
-        get_delivery_job_reward_recognizer_dep
-    ),
-    audio_service: AudioService = Depends(get_audio_service),
+    user_setting_manager: UserSettingManager = Depends(get_user_setting_manager_dep),
+) -> Callable[[], OneTimeRecognitionEngine]:
+    """返回单次识别引擎工厂；只有真正启动任务时才准备窗口并构造引擎。"""
+
+    def factory() -> OneTimeRecognitionEngine:
+        return _create_one_time_recognition_engine(
+            ctx=ctx,
+            window_manager=window_manager,
+            user_setting_manager=user_setting_manager,
+        )
+
+    return factory
+
+
+def _create_delivery_claimer_engine(
+    window_manager: WindowManager,
+    delivery_scene_recognizer: DeliverySceneRecognizer,
+    delivery_job_reward_recognizer: DeliveryJobRewardRecognizer,
+    audio_service: AudioService,
 ) -> DeliveryClaimerEngine:
     """
-    Get a DeliveryClaimerEngine instance with scaling middleware.
+    Create a DeliveryClaimerEngine with scaling middleware.
     """
-    adapter = WindowActionsAdapter(window_manager)
-    image_source, window_actions = create_scaling_wrappers(adapter, adapter)
+    image_source, window_actions, profile = _prepare_scaling_components(window_manager)
     return DeliveryClaimerEngine(
         image_source=image_source,
         window_actions=window_actions,
@@ -189,3 +236,26 @@ def get_delivery_claimer_engine_dep(
         delivery_job_reward_recognizer=delivery_job_reward_recognizer,
         audio_service=audio_service,
     )
+
+
+def get_delivery_claimer_engine_factory_dep(
+    window_manager: WindowManager = Depends(get_game_window_manager),
+    delivery_scene_recognizer: DeliverySceneRecognizer = Depends(
+        get_delivery_scene_recognizer_dep
+    ),
+    delivery_job_reward_recognizer: DeliveryJobRewardRecognizer = Depends(
+        get_delivery_job_reward_recognizer_dep
+    ),
+    audio_service: AudioService = Depends(get_audio_service),
+) -> Callable[[], DeliveryClaimerEngine]:
+    """返回自动抢单引擎工厂；只有真正启动任务时才准备窗口并构造引擎。"""
+
+    def factory() -> DeliveryClaimerEngine:
+        return _create_delivery_claimer_engine(
+            window_manager=window_manager,
+            delivery_scene_recognizer=delivery_scene_recognizer,
+            delivery_job_reward_recognizer=delivery_job_reward_recognizer,
+            audio_service=audio_service,
+        )
+
+    return factory

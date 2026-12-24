@@ -34,6 +34,17 @@ class WindowNotFoundError(EERError):
         )
 
 
+class WindowContentNotFoundError(EERError):
+    """
+    Exception raised when the content area of a target window cannot be located.
+
+    For example, the webpage viewport of a browser running cloud Endfield.
+    """
+
+    def __init__(self, msg: str = "") -> None:
+        super().__init__(msg or "Target window content not found.")
+
+
 class WindowNotActiveError(EERError):
     """
     Exception raised when the target window is not active (in the foreground).

@@ -94,7 +94,7 @@
     />
     <v-alert v-else-if="windowNotFound" border="start" class="my-4" type="warning" variant="tonal">
       <div class="d-flex align-center justify-space-between">
-        <span>未检测到终末地窗口，请启动游戏后重新开始监控</span>
+        <span>未检测到终末地或云·终末地窗口，请启动游戏后重新开始监控</span>
         <v-btn color="primary" size="small" variant="tonal" @click="startMonitoring">
           重新开始
         </v-btn>
@@ -151,7 +151,7 @@ async function updateScreenshot() {
     // 检查返回值
     if (dataUrl === null || dataUrl === undefined) {
       // 返回 null，说明窗口不存在
-      console.warn('未检测到终末地窗口')
+      console.warn('未检测到终末地或云·终末地窗口')
       windowNotFound.value = true
       stopTimer()
       screenshotUrl.value = null
