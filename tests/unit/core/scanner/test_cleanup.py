@@ -1,6 +1,7 @@
 """冗余清理（实验性）：记录、名额账本、判定与回访动作的单元测试。"""
 
 import threading
+import time
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -463,13 +464,18 @@ class TestMaybeRunCleanup:
         engine._run_cleanup.assert_not_called()
         assert stop_event.is_set()
 
-    def test_always_trigger_clears_stop_event_and_runs(
+    def test_always_trigger_clears_stop_event_and_restores_after_cleanup(
         self, mock_scanner_context, mock_user_setting_manager, mock_profile
     ):
         engine = build_engine(
             mock_scanner_context, mock_user_setting_manager, mock_profile
         )
-        engine._run_cleanup = MagicMock()
+        cleanup_stop_states: list[bool] = []
+        engine._run_cleanup = MagicMock(
+            side_effect=lambda event, _setting: cleanup_stop_states.append(
+                event.is_set()
+            )
+        )
         stop_event = threading.Event()
         stop_event.set()
 
@@ -478,7 +484,66 @@ class TestMaybeRunCleanup:
         engine._maybe_run_cleanup(False, stop_event, setting)
 
         engine._run_cleanup.assert_called_once()
-        assert not stop_event.is_set()
+        # 清理期间停止事件需清除以便继续；清理结束后恢复手动停止状态，
+        # 避免 ScannerService 误判为自然完成并播放完成音。
+        assert cleanup_stop_states == [False]
+        assert stop_event.is_set()
+
+    def test_always_trigger_keeps_stop_requested_during_cleanup(
+        self, mock_scanner_context, mock_user_setting_manager, mock_profile
+    ):
+        engine = build_engine(
+            mock_scanner_context, mock_user_setting_manager, mock_profile
+        )
+        engine._run_cleanup = MagicMock(side_effect=lambda event, _setting: event.set())
+        stop_event = threading.Event()
+        stop_event.set()
+
+        setting = UserSetting()
+        setting.redundant_cleanup_trigger = CleanupTriggerMode.ALWAYS
+        engine._maybe_run_cleanup(False, stop_event, setting)
+
+        engine._run_cleanup.assert_called_once()
+        assert stop_event.is_set()
+
+    def test_always_cleanup_after_manual_stop_does_not_play_complete(
+        self, mock_scanner_context, mock_user_setting_manager, mock_profile
+    ):
+        """手动停止触发 ALWAYS 清理后，不应被误判为自然完成而播放完成音。"""
+        from endfield_essence_recognizer.services.scanner_service import (
+            ScannerService,
+        )
+
+        engine = build_engine(
+            mock_scanner_context, mock_user_setting_manager, mock_profile
+        )
+        engine._cleanup_active = True
+        engine._run_cleanup = MagicMock()
+
+        setting = UserSetting()
+        setting.redundant_cleanup_trigger = CleanupTriggerMode.ALWAYS
+        audio_service = MagicMock()
+        service = ScannerService(audio_service=audio_service)
+        cleanup_finished = threading.Event()
+
+        def mock_execute(stop_event: threading.Event) -> None:
+            # 模拟手动停止：stop_scan 已置位 stop_event 并播放停止音。
+            stop_event.set()
+            try:
+                engine._maybe_run_cleanup(False, stop_event, setting)
+            finally:
+                cleanup_finished.set()
+
+        engine.execute = mock_execute  # type: ignore[method-assign]
+
+        service.start_scan(scanner_factory=lambda: engine)
+        assert cleanup_finished.wait(timeout=1.0)
+        deadline = time.monotonic() + 1.0
+        while service.is_running() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert not service.is_running()
+        audio_service.play_complete.assert_not_called()
 
     def test_natural_completion_runs_with_scan_complete_trigger(
         self, mock_scanner_context, mock_user_setting_manager, mock_profile

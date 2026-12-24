@@ -484,7 +484,7 @@
 - **定义**：本次扫描中被判为 TREASURE 的宝藏记录里，最终不再属于任何 `_cleanup_designated` 持有者的那部分。代码里是 `_cleanup_records` 减去 `_cleanup_designated` 中仍保留的记录（按对象身份）。主要是被 `UPGRADE` 释放的旧持有者；`SKIP_EXISTING`、`COUNT_ONLY`、`NEW_SLOT` 及被级联接手的旧记录仍算持有者。
 - **启用条件**：`redundant_cleanup_enabled=True`，且 `same_type_treasure_limit_enabled=True`，且 `same_type_group_mode == BY_WEAPON`。不满足时即使总开关打开也只告警并跳过，不产生记录与操作。
 - **记录**：仅在 `evaluation.quality == TREASURE` 时调用 `_record_cleanup_claim`；只登记 `NEW_SLOT`、`UPGRADE`、`SKIP_EXISTING`、`COUNT_ONLY`，且 owner 必须是字符串（武器 ID 或 `custom:{id}`），其他类型（如按基质分组的属性组合元组）忽略。记录包含页/行/列（逻辑索引）、语义顺序等级、指纹、owner。`UPGRADE` 会释放旧等级持有者；有级联时把释放记录转移给目标武器。
-- **触发**：`redundant_cleanup_trigger` 默认 `SCAN_COMPLETE`（仅自然完成）；`ALWAYS` 也包含手动停止。手动停止触发的清理会先清除 `stop_event`，清理中可再次按停止取消。扫描未自然完成且不是 `ALWAYS` 时不清理。
+- **触发**：`redundant_cleanup_trigger` 默认 `SCAN_COMPLETE`（仅自然完成）；`ALWAYS` 也包含手动停止。手动停止或 `STOP` 中断触发的清理会先清除 `stop_event`，清理中可再次按停止取消；清理结束后会把清理前的停止状态恢复置位，避免 `ScannerService` 误判为自然完成而播放完成音。扫描未自然完成且不是 `ALWAYS` 时不清理。
 - **执行**：回到第一页（若本轮翻过页，需顶部亮点确认；否则直接按第一页）→ 按记录页码排序 → `_advance_to_page` 逐页翻到目标页（复用渐进拖动/行对齐，重放过冲校正；提前到底时，仅当目标页等于 `_cleanup_max_page`——最后一个**有待清理记录**的页，不一定是扫描到的最后一页——才视为到达，否则放弃）→ `_visit_cleanup_records` 逐条点击、识别、校验指纹。
 - **回访校验**：遇到 `MAYBE_*` 记“识别不确定，跳过”；指纹不匹配记“指纹不匹配，跳过”；整页没有任何指纹匹配则返回 `page_mismatch`，放弃本次清理；窗口失焦/用户停止则中止。指纹与首行重复使用同一个 `_get_essence_hash`（稀有度+属性+等级），所以任一字段识别变化都会导致跳过。
 - **动作**：命中的记录用 `decide_actions(..., target_action=setting.redundant_action)`，并传入一个质量为 `TRASH` 的占位 `EvaluationResult` 以避开质量分支；默认 `redundant_action=DEPRECATE`。若当前状态已满足目标（无动作）会记“无需操作”。`redundant_action` 可以是 `Action` 中任一值，包括 `KEEP`。
@@ -555,7 +555,7 @@
 - `ScannerService` 管理后台扫描线程：`start_scan` 在运行中/停止中会拒绝；`stop_scan` 置共享 `stop_event` 并 `join` 线程（超时 5s）。
 - 引擎内部用 `stop_event` 同时承接“用户手动停止”和 `STOP` 设置。`STOP` 会设置 `EvaluationResult.stop_scan`，引擎设置 `stop_event` 并退出。
 - `scan_completed_naturally` 用于冗余清理触发：扫描自然走到末尾/末页时为真；手动停止或 `STOP` 打断时通常为假（具体以该变量为准）。`CleanupTriggerMode.SCAN_COMPLETE` 只在该值为真时清理。
-- `ScannerService` 完成提示音只在“线程正常返回 + `stop_event` 未置位 + 引擎是 `ScannerEngine`”时播放；手动停止由 `stop_scan` 播停止音。非基质扫描引擎（如单次识别、派遣）不播放完成音。
+- `ScannerService` 完成提示音只在“线程正常返回 + `stop_event` 未置位 + 引擎是 `ScannerEngine`”时播放；手动停止由 `stop_scan` 播停止音。非基质扫描引擎（如单次识别、派遣）不播放完成音。手动停止或 `STOP` 中断后若执行了 `ALWAYS` 冗余清理，清理结束会恢复 `stop_event` 的置位状态，不会因此误播完成音。
 - 这些是运行生命周期状态，不是基质锁定/弃用状态；两类“状态”不要混用。
 
 ## 8. AI 容易误解的地方

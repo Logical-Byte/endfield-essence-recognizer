@@ -1221,7 +1221,8 @@ class ScannerEngine:
     ) -> None:
         """按触发模式决定是否执行冗余清理。
 
-        手动停止触发的清理会先清除停止事件（清理过程中用户可再次按停止取消）。
+        手动停止或 `STOP` 中断触发的清理会先清除停止事件（清理过程中用户可
+        再次按停止取消），清理结束后恢复清理前的停止状态。
         """
         if not self._cleanup_active:
             return
@@ -1229,12 +1230,19 @@ class ScannerEngine:
             user_setting.redundant_cleanup_trigger != CleanupTriggerMode.ALWAYS
         ):
             return
+        # 清理需要未被置位的停止事件才能继续，但清理结束后要恢复清理前的
+        # 停止状态，避免 ScannerService 把手动停止/STOP 中断误判为自然完成，
+        # 在停止音之后又播放完成音。
+        was_stopped = stop_event.is_set()
         if not scan_completed_naturally:
             stop_event.clear()
         try:
             self._run_cleanup(stop_event, user_setting)
         except Exception:
             logger.exception("冗余清理执行失败，已跳过。")
+        finally:
+            if was_stopped:
+                stop_event.set()
 
     def _run_cleanup(
         self, stop_event: threading.Event, user_setting: UserSetting
