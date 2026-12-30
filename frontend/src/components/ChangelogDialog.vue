@@ -2,6 +2,7 @@
   <v-dialog
     max-width="720"
     :model-value="changelogDialogOpen"
+    persistent
     scrollable
     @update:model-value="handleVisibilityChange"
   >
